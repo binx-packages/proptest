@@ -341,6 +341,17 @@ fn test_an_input_is_kept_and_runs_first() -> ! {
   assert_eq(kept.read(file, "nothing"), [])
 }
 
+// A name with several lines wrote lines of its own into the file: here, an input
+// that nobody found.
+fn test_a_name_never_writes_a_line_of_the_file() -> ! {
+  let file = "{fs.temp_dir()}/names.txt"
+  let rule = fn(any: Any) { assert(any.named("a\nchoices: 5 5 5\rb").int() < 1_000) }
+  assert(not proptest.Settings(file: file, seed: 7).look("names", rule).is_fine())
+  assert_eq(kept.read(file, "names"), [[0, 1000]])
+  let text = fs.read(file)
+  assert(text.contains("\n    a choices: 5 5 5 b  1000\n"), text)
+}
+
 fn test_when_an_input_cannot_be_kept() -> ! {
   let folder = fs.temp_dir()
   let r = proptest.Settings(file: "{folder}/no/such/folder.txt", seed: 7).look("never", fn(_any) -> ! { return Failed("x") })

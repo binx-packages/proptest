@@ -156,7 +156,9 @@ fn input_text(input: List[Shown]) -> String {
 
   var lines: List[String] = []
   for s in input {
-    let start = "    {"  ".repeat(s.level)}{s.label.pad_right(widest, " ")}  "
+    // On one line: the file of kept inputs has lines that mean something.
+    let label = s.label.replace("\n", " ").replace("\r", " ")
+    let start = "    {"  ".repeat(s.level)}{label.pad_right(widest, " ")}  "
     let margin = "\n{"    {"  ".repeat(s.level)}{" ".repeat(widest)}  "}"
     lines.push("{start}{s.text.replace("\n", margin)}")
   }
