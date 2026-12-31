@@ -95,9 +95,9 @@ type Broken {
   smaller: Int
 
   // False when the same input held the second time.
-  steady: Bool = true
+  steady: Bool
   // Whether BinX printed messages of its own before this one.
-  printed: Bool = false
+  printed: Bool
   // The file that has it now, or "", and why it couldn't be kept.
   file: String
   not_kept: String

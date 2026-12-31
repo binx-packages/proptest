@@ -92,9 +92,8 @@ private fn alone(
   )
   let any = any_from(tape)
   rule(any) catch e {
-    me.stop_with("{SAID}{kind_of(e.kind)}|{e.message}")
     while true {
-      // can't happen: at the first turn, it has stopped
+      me.stop_with("{SAID}{kind_of(e.kind)}|{e.message}")
     }
   }
 }

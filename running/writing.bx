@@ -18,9 +18,14 @@ let WIDEST = 2_000
 */
 fn text_of[T](value: T) -> String {
   let p = spawn show(value)
-  match p.wait() {
+  message_value(p.wait())
+}
+
+private fn message_value(end: process.Exit) -> String {
+  match end {
     Crashed(message) -> cut(visible(value_in(message)))
-    _ -> "?"  // can't happen: a list of one is never equal to an empty one
+    Stopped(reason) -> "(a value that can't be shown: {reason})"
+    Finished -> "(a value that can't be shown)"
   }
 }
 

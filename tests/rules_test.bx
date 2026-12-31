@@ -58,6 +58,7 @@ fn test_rules_that_hold() {
 
   let two = proptest.check("an order has a line", fn(any) { assert(order(any).lines.len() > 0) })
   assert_eq(two.held, 200)
+  assert_eq(shown(two), "nothing broke it")
   assert(two.text().starts_with("\"an order has a line\" held for 200 inputs ("), two.text())
 }
 
@@ -459,12 +460,14 @@ fn test_text_of_values() {
   assert(writing.text_of("é".repeat(3_000)).ends_with("é ..."))
   assert_eq(writing.text_of("a\u{202e}b"), "\"a\\u\{202e}b\"")
   assert_eq(writing.text_of([1, 2]), "[1, 2]")
+  assert_eq(writing.message_value(process.Stopped("too large")), "(a value that can't be shown: too large)")
+  assert_eq(writing.message_value(process.Finished), "(a value that can't be shown)")
   assert_eq(writing.value_in("assert_eq failed: got [5é"), "5é ...")
 }
 
 // The processes of rules that ended are gone.
 fn test_nothing_stays_running() {
   let before = process.stats().processes
-  quiet().always("a", fn(any) => any.int() != 77)
+  quiet().always("a", fn(any) => any.int() <= 0x7FFFFFFFFFFFFFFF)
   assert(process.stats().processes <= before + 1)
 }

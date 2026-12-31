@@ -113,13 +113,13 @@ type Tape {
     self.chosen.send(CLOSED)
   }
 
-  // Ends this input: it doesn't count. `stop` takes effect at the next turn of a loop,
-  // for the process that runs the rule and for one that the rule started.
+  // Ends this input: it doesn't count. Stopping takes effect at the next
+  // call or turn of a loop. It's for the process that runs the rule, and for one that
+  // the rule started.
   fn throw_away(self, why: String) {
-    self.owner.stop_with("{THROWN}{why}")
-    process.current().stop()
     while true {
-      // can't happen: at the first turn, it has stopped
+      self.owner.stop_with("{THROWN}{why}")
+      process.current().stop()
     }
   }
 }
