@@ -144,13 +144,15 @@ private fn some_broken(f: Found) -> Broken {
   let source = Source(seed: 0, ahead: search.choices, again: true, showing: true)
   let last = attempt.run(f.rule, source, f.settings)
   var input: List[Shown] = []
+  var printed = search.how.printed
   for s in last.shown {
     input.push(s)
+    printed = printed or s.printed
   }
 
   var out = Broken(
     input: input, message: search.how.message, choices: search.choices, number: f.number, tries: search.tries,
-    smaller: search.smaller, steady: steady, printed: search.how.printed, file: "", not_kept: ""
+    smaller: search.smaller, steady: steady, printed: printed, file: "", not_kept: ""
   )
   if steady and f.path != "" {
     kept.add(f.path, f.name, report.input_text(input), search.how.message, search.choices) catch e {

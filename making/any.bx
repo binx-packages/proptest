@@ -48,21 +48,21 @@ type Any {
 
   // A line for the message of a broken rule: something you worked out from the input.
   fn note(self, text: String) {
-    self.line("note", fn() => text)
+    self.line("note", false, fn() => text.trim_end())
   }
 
   // ================================================================ for the other files
 
   // Shows a value that the method `what` made.
   private fn show(self, what: String, text: fn() -> String) {
-    self.line(self.name ?: "any.{what}", text)
+    self.line(self.name ?: "any.{what}", false, text)
   }
 
   // Shows a line, when somebody will read it and it isn't a part of a larger value.
-  private fn line(self, label: String, text: fn() -> String) {
+  private fn line(self, label: String, printed: Bool, text: fn() -> String) {
     match self.tape.shown {
       some(shown) -> if self.tape.inside.get() == 0 {
-        shown.send(Shown(label, text(), self.tape.level.get()))
+        shown.send(Shown(label, text(), self.tape.level.get(), printed))
       }
       none -> {}
     }
@@ -76,7 +76,7 @@ type Any {
     let value = make()
     tape.inside.add(-1)
     tape.close()
-    self.show(what, fn() => writing.text_of(value))
+    self.line(self.name ?: "any.{what}", true, fn() => writing.text_of(value))
     value
   }
 }

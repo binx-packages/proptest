@@ -1,0 +1,124 @@
+/*
+  bakery: the orders of a bakery in Montreal, as text and back, and its shelf.
+  The tests of bakery_test.bx say what is always true about them.
+*/
+
+enum Pay {
+  Cash
+  Card(last4: String)
+}
+
+type Line {
+  item: String
+  count: Int
+  cents: Int
+}
+
+type Order {
+  id: Int
+  city: String
+  pay: Pay
+  lines: List[Line]
+
+  fn subtotal(self) -> Int {
+    var sum = 0
+    for l in self.lines {
+      sum += l.count * l.cents
+    }
+    sum
+  }
+
+  // Quebec: GST 5% + QST 9.975%, rounded to the cent.
+  fn total(self) -> Int {
+    let s = self.subtotal()
+    s + (s * 14975 + 50000) / 100000
+  }
+}
+
+// ================================================================ as text
+
+/*
+  An order on lines: "7", "Laval", "card 4242", then "2 x 350 croissant" for each line.
+  A `\` or a new line in a name has a `\` before it.
+*/
+fn encode(o: Order) -> String {
+  var out = ["{o.id}", escape(o.city), match o.pay {
+    Cash -> "cash"
+    Card(last4) -> "card {last4}"
+  }]
+  for l in o.lines {
+    out.push("{l.count} x {l.cents} {escape(l.item)}")
+  }
+  out.join("\n")
+}
+
+fn decode(text: String) -> Order! {
+  let lines = text.split("\n")
+  if lines.len() < 3 {
+    return Invalid("an order has three lines or more")
+  }
+  let pay = if lines[2] == "cash" { Cash } else { Card(lines[2].slice(5, lines[2].len())) }
+
+  var out: List[Line] = []
+  for line in lines.slice(3, lines.len()) {
+    let words = line.split(" ")
+    if words.len() < 4 {
+      return Invalid("a line is as `2 x 350 croissant`, not `{line}`")
+    }
+    out.push(Line(unescape(words.slice(3, words.len()).join(" ")), number(words[0]), number(words[2])))
+  }
+  Order(number(lines[0]), unescape(lines[1]), pay, out)
+}
+
+private fn number(text: String) -> Int! {
+  match text.to_int() {
+    some(n) -> n
+    none -> Invalid("`{text}` isn't a number")
+  }
+}
+
+private fn escape(text: String) -> String {
+  text.replace("\\", "\\\\").replace("\n", "\\n")
+}
+
+private fn unescape(text: String) -> String {
+  text.replace("\\\\", "\\\0").replace("\\n", "\n").replace("\\\0", "\\")
+}
+
+// ================================================================ the shelf
+
+// What is on the shelf: a few of each item.
+type Shelf {
+  room: Int
+  items: Map[String, Int] = {}
+
+  fn count(self) -> Int {
+    var sum = 0
+    for n in self.items.values() {
+      sum += n
+    }
+    sum
+  }
+
+  // Puts one there, when there is room.
+  var fn put(self, item: String) -> Bool {
+    if self.count() >= self.room {
+      return false
+    }
+    self.items[item] = (self.items[item] ?? 0) + 1
+    true
+  }
+
+  var fn sell(self, item: String) -> Bool {
+    let left = (self.items[item] ?? 0) - 1
+    if left < 0 {
+      return false
+    }
+    if left == 0 {
+      self.items.remove(item)
+    } else {
+      self.items[item] = left
+    }
+    true
+  }
+}

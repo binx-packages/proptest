@@ -82,7 +82,7 @@ fn test_the_message_of_a_broken_rule() {
 what went wrong: it costs 900 (at rules_test.bx:"
   assert(text.starts_with(start), text)
   assert(text.contains("This is the smallest found, after "), text)
-  assert(text.contains("The same inputs again: PROPTEST_SEED=7 binx test\n(The panics above are from the tries."), text)
+  assert(text.contains("The same inputs again: PROPTEST_SEED=7 binx test\n(This message is the one to read"), text)
 }
 
 fn test_a_message_without_values_or_a_smaller_input() {

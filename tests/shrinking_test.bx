@@ -204,6 +204,22 @@ fn tries(r: proptest.Report) -> Int {
   }
 }
 
+// The message of a large input is cut before the line it's about.
+fn test_a_long_message_does_not_stop_the_search() {
+  for seed in 1..9 {
+    let report = proptest.Settings(file: "", seed: seed).look("long", fn(any) {
+      let words = any.list_between(0, 100, fn() => any.text_between(5, 300))
+      if words.len() > 25 {
+        assert_eq(words, ["é"])
+      }
+    })
+    match report.broken {
+      some(b) -> assert_eq(b.choices.len(), 26 * 12 + 1)
+      none -> panic("it held")
+    }
+  }
+}
+
 // A smaller input that breaks the rule at another place is another mistake.
 fn test_it_stays_with_the_same_mistake() {
   let report = quiet().look("two mistakes", fn(any) -> ! {

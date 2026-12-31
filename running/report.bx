@@ -137,7 +137,7 @@ private fn broken_text(r: Report, b: Broken) -> String {
   }
   out.push("The same inputs again: PROPTEST_SEED={r.seed} binx test")
   if b.printed {
-    out.push("(The panics above are from the tries. This is the one to read.)")
+    out.push("(This message is the one to read: the panics above it are from the tries.)")
   }
   out.join("\n")
 }

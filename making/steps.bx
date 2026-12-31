@@ -52,7 +52,7 @@ extend Any {
       }
 
       let step = can[tape.even(can.len() - 1)]
-      self.line("step {at + 1}", fn() => step.name)
+      self.line("step {at + 1}", false, fn() => step.name)
       tape.level.add(1)
       state = step.run(self, state)
       always(state)

@@ -1,0 +1,79 @@
+/*
+  What is always true about the bakery.
+
+    cd examples && binx test
+*/
+
+import bakery.{Line, Order, Pay, Shelf, decode, encode}
+import proptest.{Any}
+
+// ================================================================ how to make them
+
+fn order(any: Any) -> Order {
+  Order(
+    id: any.int_between(1, 1_000_000), city: any.either([fn() => any.one_of(["Montreal", "Laval"]), any.text]),
+    pay: pay(any), lines: any.list(fn() => line(any))
+  )
+}
+
+fn line(any: Any) -> Line {
+  Line(any.text(), any.int_between(1, 20), any.int_between(0, 10_000))
+}
+
+fn pay(any: Any) -> Pay {
+  any.either([fn() -> Pay { bakery.Cash }, fn() => bakery.Card(any.text_like('\d{4}'))])
+}
+
+// ================================================================ the rules
+
+fn test_decoding_gives_the_same_order_back() {
+  proptest.check("decoding an encoded order gives the same one back", fn(any) {
+    let o = any.value(fn() => order(any))
+    assert_eq(decode(encode(o)), o)
+  })
+}
+
+fn test_taxes_never_make_an_order_cheaper() {
+  let report = proptest.always("taxes never make an order cheaper", fn(any) {
+    let o = order(any)
+    any.count("nothing to pay", o.subtotal() == 0)
+    any.count("over 100 $", o.subtotal() > 10_000)
+    o.total() >= o.subtotal()
+  })
+  report.at_least(5, "over 100 $")
+}
+
+// ================================================================ the shelf, beside a list
+
+type Both {
+  shelf: Shelf
+  model: List[String] = []
+}
+
+fn put(any: Any, both: Both) -> Both {
+  var b = both
+  let item = any.one_of(["bagel", "croissant", "tourtière"])
+  let done = b.shelf.put(item)
+  assert_eq(done, both.model.len() < 3)
+  if done {
+    b.model.push(item)
+  }
+  b
+}
+
+fn sell(any: Any, both: Both) -> Both {
+  var b = both
+  let item = any.one_of(both.model)
+  assert(b.shelf.sell(item), "there was a {item}")
+  b.model.remove_at(b.model.find(item) ?? 0)
+  b
+}
+
+fn test_the_shelf_is_like_a_list() {
+  proptest.check("the shelf holds what a list would", fn(any) -> ! {
+    let steps = [
+      proptest.Step("put", put), proptest.Step("sell", sell, when: fn(both) => both.model.len() > 0)
+    ]
+    let _ = any.run_checking(Both(Shelf(3)), steps, fn(both) { assert_eq(both.shelf.count(), both.model.len()) })
+  })
+}

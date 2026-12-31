@@ -1,0 +1,82 @@
+/*
+  speed: how long an input takes, and how long it takes to find the smallest one.
+  Prints `what|who|time|answer`. bench/go and bench/rust do the same work.
+*/
+
+import proptest
+import time
+
+let CASES = 100_000
+
+fn settings(seed: Int) -> proptest.Settings {
+  proptest.Settings(
+    cases: CASES, seed: seed, file: "", time_ms: 600_000, shrink_ms: 600_000, shrink_tries: 1_000_000
+  )
+}
+
+fn per_case(what: String, rule: fn(proptest.Any) -> Bool) {
+  let start = time.now_ns()
+  settings(1).always(what, rule)
+  print("{what} (ns an input)|proptest|{(time.now_ns() - start) / CASES}|0")
+}
+
+fn sorted(list: List[Int]) -> List[Int] {
+  var out = list
+  out.sort()
+  out
+}
+
+// The time to find an input that breaks a rule and its smallest one, from 20 seeds, and
+// how many of the 20 are the smallest there is.
+fn smallest(what: String, wanted: String, rule: fn(proptest.Any) -> !) {
+  var right = 0
+  let start = time.now_ns()
+  for seed in 0..20 {
+    match settings(seed).look(what, rule).broken {
+      some(b) -> if b.message == wanted {
+        right += 1
+      }
+      none -> {}
+    }
+  }
+  print("{what} (µs a mistake)|proptest|{(time.now_ns() - start) / 20_000}|{right}")
+}
+
+fn main() {
+  per_case("two numbers", fn(any) {
+    let a = any.int_between(0, 1_000_000)
+    let b = any.int_between(0, 1_000_000)
+    a + b == b + a
+  })
+  per_case("a list of up to 50 numbers, sorted", fn(any) {
+    let list = any.list_between(0, 50, fn() => any.int_between(0, 1_000_000))
+    let once = sorted(list)
+    once.len() == list.len() and sorted(once) == once
+  })
+  per_case("a text of up to 50 letters", fn(any) {
+    let text = any.text_between(0, 50)
+    text.to_bytes().len() == text.len()
+  })
+
+  smallest("a number that is too large", "1001", fn(any) -> ! {
+    let n = any.int_between(0, 1_000_000)
+    if n > 1_000 {
+      return Failed("{n}")
+    }
+  })
+  smallest("a list with a number that is too large", "[1001]", fn(any) -> ! {
+    let list = any.list_between(0, 50, fn() => any.int_between(0, 1_000_000))
+    if list.filter(fn(n) => n > 1_000).len() > 0 {
+      return Failed("[{list.map(fn(n) => "{n}").join(", ")}]")
+    }
+  })
+  smallest("the same number twice in a list", "[0, 0]", fn(any) -> ! {
+    let list = any.list_between(0, 50, fn() => any.int_between(0, 1_000))
+    let once = sorted(list)
+    for i in 1..once.len() {
+      if once[i] == once[i - 1] {
+        return Failed("[{list.map(fn(n) => "{n}").join(", ")}]")
+      }
+    }
+  })
+}

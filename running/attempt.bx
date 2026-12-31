@@ -9,6 +9,7 @@ import making.any.{Any, any_from}
 import making.tape.{CLOSED, Shown, THROWN, Tape}
 import process
 import running.settings.{Settings}
+import running.{writing}
 import shared
 
 // Before the reason, when a rule gives a failure instead of stopping on one.
@@ -64,7 +65,10 @@ fn run(rule: fn(Any) -> !, source: Source, settings: Settings) -> Run {
   let p = spawn alone(rule, source, settings, events, shown, counted)
   let outcome = match p.wait_within(settings.each_ms) {
     some(Finished) -> Held
-    some(Crashed(message)) -> Broke(Break(message, place_in(message), true))
+    some(Crashed(message)) -> {
+      let whole = message.slice(0, writing.before_a_half_letter(message))
+      Broke(Break(whole, place_in(whole), true))
+    }
     some(Stopped(reason)) -> stopped(reason)
     none -> {
       p.stop()
@@ -119,13 +123,21 @@ private fn stopped(reason: String) -> Outcome {
     let bar = said.find("|") ?? 0
     return Broke(Break(said.slice(bar + 1, said.len()), said.slice(0, bar)))
   }
-  Broke(Break(reason, "stopped", true))
+  Broke(Break(reason, "stopped"))
 }
 
-// "cart_test.bx:12" of "... (at cart_test.bx:12)".
+// BinX gives the first 1,023 bytes of a message, and the place is at its end.
+let UNKNOWN = " (at a place that BinX cut off)"
+
+// " (at cart_test.bx:12)" of a message that ends with it.
 private fn place_in(message: String) -> String {
-  let at = message.find_last(" (at ") ?? message.find_last(" (in ") ?? 0
-  message.slice(at, message.len())
+  let at = message.find_last(" (at ") ?? message.find_last(" (in ") ?? -1
+  if at < 0 or not message.ends_with(")") { UNKNOWN } else { message.slice(at, message.len()) }
+}
+
+// Whether two inputs broke the rule in the same way, as far as BinX says.
+fn same_way(a: Break, b: Break) -> Bool {
+  a.place == b.place or a.printed and b.printed and (a.place == UNKNOWN or b.place == UNKNOWN)
 }
 
 // ================================================================ what was chosen

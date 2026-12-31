@@ -60,7 +60,7 @@ type Search {
     let run = attempt.run(self.rule, source, self.settings)
     match run.outcome {
       Broke(how) -> {
-        if how.place != self.how.place {
+        if not attempt.same_way(how, self.how) {
           return false
         }
         // What was really used: a list can be too long, or have numbers that are too large.

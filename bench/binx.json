@@ -1,0 +1,9 @@
+{
+  "name": "proptest_bench",
+  "dependencies": {
+    "proptest": ".."
+  },
+  "permissions": {
+    "proptest": ["files", "environment"]
+  }
+}

@@ -28,6 +28,8 @@ type Shown {
   text: String
   // How far to the right.
   level: Int
+  // Whether BinX printed a panic to give us the text.
+  printed: Bool
 }
 
 // Why an input was thrown away: words before the reason.
