@@ -1,0 +1,7 @@
+proptest, a BinX package
+Copyright 2026 Israel Pereira and the BinX contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+bench/ runs the same work with testing/quick of Go's standard library and with the
+Rust crate proptest. No code of these is in this product.

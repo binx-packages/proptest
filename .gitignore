@@ -1,5 +1,4 @@
 .binx/
 binx.lock
 bench/rust/target/
-tools/globs/rust/target/
 .DS_Store

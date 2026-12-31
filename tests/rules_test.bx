@@ -448,6 +448,25 @@ fn test_steps_that_hold() -> ! {
 
 // ================================================================ values as text
 
+type Visitor {
+  city: String
+  #[Sensitive]
+  password: String
+}
+
+// A secret is hidden in the message and in the file.
+fn test_a_sensitive_field_never_shows() -> ! {
+  let file = "{fs.temp_dir()}/kept.txt"
+  let report = proptest.Settings(file: file).look("a", fn(any) -> ! {
+    let v = any.value(fn() => Visitor("Laval", "hush-{any.int()}"))
+    let _ = any.list(fn() => v)
+    assert_eq(v.city, "Montreal")
+  })
+  for text in [report.text(), fs.read(file)] {
+    assert(text.contains("Laval") and not text.contains("hush"), text)
+  }
+}
+
 fn test_text_of_values() {
   assert_eq(writing.quoted("a\"\\\n\r\t\u{1}é\u{200b}中\u{1F600}\u{10FFFF}"), "\"a\\\"\\\\\\n\\r\\t\\u\{1}é\\u\{200b}中\u{1F600}\\u\{10ffff}\"")
   assert_eq(writing.bytes("".to_bytes()), "<0 bytes>")

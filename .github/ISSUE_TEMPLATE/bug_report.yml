@@ -1,12 +1,12 @@
 name: 🐞 Bug report
-description: "Something the glob package does wrong"
+description: "Something the proptest package does wrong"
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a problem with glob (patterns for paths and .gitignore rules, for BinX). If it looks like a problem in BinX itself, report it in binx-lang/compiler instead.
+        Thanks for reporting a problem with proptest (tests that make their own inputs, for BinX). If it looks like a problem in BinX itself, report it in binx-lang/compiler instead.
 
   - type: textarea
     id: happened
@@ -37,7 +37,7 @@ body:
   - type: input
     id: package
     attributes:
-      label: glob version
+      label: proptest version
       description: The version in your binx.lock.
     validations:
       required: true

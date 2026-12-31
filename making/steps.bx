@@ -13,11 +13,12 @@ import making.tape.{OPENED}
 /*
   One thing that can happen to a state of type S.
 
-    proptest.Step("put", fn(any, both) { ... })
+    proptest.Step("put", put)
     proptest.Step("take", take, when: fn(both) => both.model.len() > 0)
 
-  `run` gives the state after the step, and fails or stops on an assert when something
-  is wrong. A step only comes when `when` is true.
+  `run` is a function `fn put(any: proptest.Any, both: Both) -> Both`. It gives the state
+  after the step, and fails or stops on an assert when something is wrong. A step only
+  comes when `when` is true.
 */
 type Step[S] {
   name: String
