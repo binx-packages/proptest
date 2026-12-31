@@ -23,7 +23,14 @@ fn text_of[T](value: T) -> String {
 
 private fn message_value(end: process.Exit) -> String {
   match end {
-    Crashed(message) -> cut(visible(value_in(message)))
+    Crashed(message) -> {
+      let text = visible(value_in(message))
+      if has_end(message) {
+        return cut(text)
+      }
+      // How long all of it is, nobody knows here.
+      text.len() <= WIDEST ? text : "{text.slice(0, whole_letters(text, WIDEST))} ..."
+    }
     Stopped(reason) -> "(a value that can't be shown: {reason})"
     Finished -> "(a value that can't be shown)"
   }
@@ -33,8 +40,13 @@ private fn show[T](value: T) {
   assert_eq([value], [])  // no error: this is how proptest reads a value to show it to you
 }
 
+// Is all of the value in this message?
+private fn has_end(message: String) -> Bool {
+  message.contains("], expected [] (at")
+}
+
 // The value in "assert_eq failed: got [5], expected [] (at ...)". BinX gives the first
-// 1,023 bytes of a message, so a long one has no end.
+// 16 KB of a message, so a very long one has no end.
 fn value_in(message: String) -> String {
   let start = (message.find("[") ?? 0) + 1
   let end = message.find_last("], expected [] (at") ?? -1

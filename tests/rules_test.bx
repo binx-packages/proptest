@@ -10,7 +10,7 @@ import making.any.{Any}
 import making.tape.{seed_of}
 import process
 import proptest
-import running.{kept, writing}
+import running.{attempt, kept, writing}
 import time
 
 type Line {
@@ -486,8 +486,12 @@ fn test_text_of_values() {
   assert(writing.bytes("a".repeat(300).to_bytes()).ends_with(" 61 ...>"))
   assert(writing.quoted("é".repeat(3_000)).ends_with("é ... (6002 bytes in all)"))
 
-  // BinX cuts what it says when a process stops.
-  assert(writing.text_of("é".repeat(3_000)).ends_with("é ..."))
+  // A long value is cut here, and a very long one by BinX too, when a process stops.
+  assert(writing.text_of("é".repeat(3_000)).ends_with("é ... (6002 bytes in all)"))
+  let long = writing.text_of("é".repeat(30_000))
+  assert(long.ends_with("é ...") and long.len() < 2_100, "{long.len()}")
+  assert_eq(attempt.place_in("it broke (at bill_test.bx:12)"), " (at bill_test.bx:12)")
+  assert_eq(attempt.place_in("it broke"), attempt.UNKNOWN)
   assert_eq(writing.text_of("a\u{202e}b"), "\"a\\u\{202e}b\"")
   assert_eq(writing.text_of([1, 2]), "[1, 2]")
   assert_eq(writing.message_value(process.Stopped("too large")), "(a value that can't be shown: too large)")

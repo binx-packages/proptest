@@ -126,8 +126,9 @@ private fn stopped(reason: String) -> Outcome {
   Broke(Break(reason, "stopped"))
 }
 
-// BinX gives the first 1,023 bytes of a message, and the place is at its end.
-let UNKNOWN = " (at a place that BinX cut off)"
+// The place is at the end of a message, also of one that BinX cut. Without it, two
+// failures can't be told apart by where they happened.
+let UNKNOWN = " (at an unknown place)"
 
 // " (at cart_test.bx:12)" of a message that ends with it.
 private fn place_in(message: String) -> String {
