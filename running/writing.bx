@@ -1,0 +1,186 @@
+/*
+  Values as text, for people.
+*/
+
+import process
+
+// A value longer than this is cut in a message.
+let WIDEST = 2_000
+
+// ================================================================ any value
+
+/*
+  Any value as text, with the names of its type and fields.
+
+  BinX writes a value of any type in one place only: the message of `assert_eq`. So a
+  process of its own fails on purpose, and we read its message. BinX prints what stopped
+  it too, above the message of the broken rule. It happens only for a rule that is broken.
+*/
+fn text_of[T](value: T) -> String {
+  let p = spawn show(value)
+  match p.wait() {
+    Crashed(message) -> cut(visible(value_in(message)))
+    _ -> "?"  // can't happen: a list of one is never equal to an empty one
+  }
+}
+
+private fn show[T](value: T) {
+  assert_eq([value], [])  // no error: this is how proptest reads a value to show it to you
+}
+
+// The value in "assert_eq failed: got [5], expected [] (at ...)". BinX gives the first
+// 1,023 bytes of a message, so a long one has no end.
+fn value_in(message: String) -> String {
+  let start = (message.find("[") ?? 0) + 1
+  let end = message.find_last("], expected [] (at") ?? -1
+  let text = if end < 0 { "{message.slice(start, before_a_half_letter(message))} ..." } else { message.slice(start, end) }
+
+  // One item for each line has two spaces and a comma that aren't the value's.
+  var lines: List[String] = []
+  for line in text.split("\n") {
+    lines.push(line.starts_with("  ") ? line.slice(2, line.len()) : line)
+  }
+  var out = lines.join("\n").trim()
+  if out.ends_with(",") {
+    out = out.slice(0, out.len() - 1)
+  }
+  out
+}
+
+// ================================================================ texts and bytes
+
+// A text in quotes, where a letter that doesn't show is written as its number.
+fn quoted(text: String) -> String {
+  var parts: List[String] = ["\""]
+  var from = 0
+  var i = 0
+  while i < text.len() {
+    let b = text.byte(i)
+    let size = letter_size(b)
+    let escaped = escape(text, i, b)
+    if escaped != "" {
+      parts.push(text.slice(from, i))
+      parts.push(escaped)
+      from = i + size
+    }
+    i += size
+  }
+  parts.push(text.slice(from, text.len()))
+  parts.push("\"")
+  cut(parts.join(""))
+}
+
+// The same text, where the letters that don't show are written as their numbers.
+fn visible(text: String) -> String {
+  var parts: List[String] = []
+  var from = 0
+  for i in 0..text.len() {
+    let b = text.byte(i)
+    if b >= 0xC0 {
+      let escaped = escape(text, i, b)
+      if escaped != "" {
+        parts.push(text.slice(from, i))
+        parts.push(escaped)
+        from = i + letter_size(b)
+      }
+    }
+  }
+  parts.push(text.slice(from, text.len()))
+  parts.join("")
+}
+
+// How many bytes the letter that starts with this one has.
+private fn letter_size(b: Int) -> Int {
+  if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+}
+
+private fn escape(text: String, at: Int, b: Int) -> String {
+  match b {
+    0x22 -> return "\\\""
+    0x5C -> return "\\\\"
+    0x0A -> return "\\n"
+    0x0D -> return "\\r"
+    0x09 -> return "\\t"
+    _ -> {}
+  }
+  if b < 0x20 or b == 0x7F {
+    return "\\u\{{hex(b)}}"
+  }
+  if b < 0x80 {
+    return ""
+  }
+
+  var code = 0
+  if b < 0xE0 {
+    code = ((b & 0x1F) << 6) | (text.byte(at + 1) & 0x3F)
+  } else if b < 0xF0 {
+    code = ((b & 0x0F) << 12) | ((text.byte(at + 1) & 0x3F) << 6) | (text.byte(at + 2) & 0x3F)
+  } else {
+    code = (
+      ((b & 0x07) << 18) | ((text.byte(at + 1) & 0x3F) << 12) | ((text.byte(at + 2) & 0x3F) << 6)
+      | (text.byte(at + 3) & 0x3F)
+    )
+  }
+  if hidden(code) { "\\u\{{hex(code)}}" } else { "" }
+}
+
+// Letters that show nothing, or change how the others look.
+private fn hidden(code: Int) -> Bool {
+  (
+    code <= 0xA0 or code == 0xAD or (code >= 0x300 and code < 0x370) or code == 0x61C
+    or (code >= 0x2000 and code <= 0x200F) or (code >= 0x2028 and code <= 0x202F)
+    or (code >= 0x205F and code <= 0x206F) or code == 0x3000 or (code >= 0xE000 and code < 0xF900)
+    or (code >= 0xFE00 and code <= 0xFE0F) or code == 0xFEFF or (code >= 0xFFF0 and code <= 0xFFFF) or code >= 0xE0000
+  )
+}
+
+fn hex(n: Int) -> String {
+  let digits = "0123456789abcdef"
+  var out = ""
+  var left = n
+  while left > 15 {
+    out = digits.slice(left % 16, left % 16 + 1) + out
+    left = left / 16
+  }
+  digits.slice(left, left + 1) + out
+}
+
+// The first bytes, as `dump` shows them.
+fn bytes(data: Bytes) -> String {
+  let many = data.len() == 1 ? "1 byte" : "{data.len()} bytes"
+  if data.len() == 0 {
+    return "<{many}>"
+  }
+  let most = data.len() > 200 ? 200 : data.len()
+  var parts: List[String] = []
+  for i in 0..most {
+    parts.push(hex(data.byte(i)).pad_left(2, "0"))
+  }
+  "<{many}: {parts.join(" ")}{data.len() > most ? " ..." : ""}>"
+}
+
+fn cut(text: String) -> String {
+  if text.len() <= WIDEST {
+    return text
+  }
+  "{text.slice(0, whole_letters(text, WIDEST))} ... ({text.len()} bytes in all)"
+}
+
+// The largest length up to `most` that doesn't cut a letter in two.
+fn whole_letters(text: String, most: Int) -> Int {
+  var end = most
+  while end > 0 and end < text.len() and (text.byte(end) & 0xC0) == 0x80 {
+    end -= 1
+  }
+  end
+}
+
+// Where to end a text whose last letter may have lost some of its bytes.
+fn before_a_half_letter(text: String) -> Int {
+  var at = text.len() - 1
+  while at > 0 and (text.byte(at) & 0xC0) == 0x80 {
+    at -= 1
+  }
+  let b = text.byte(at)
+  at + letter_size(b) <= text.len() ? text.len() : at
+}

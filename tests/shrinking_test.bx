@@ -1,0 +1,223 @@
+/*
+  The smallest input: for rules whose answer is known, it's the one that is found, from
+  many seeds.
+*/
+
+import helping.{quiet, shown, smallest}
+import making.any.{Any}
+import proptest
+import running.shrinking.{is_smaller}
+import time
+
+// Tries a rule from several seeds: the smallest input has to be the same each time.
+fn always_shrinks_to(wanted: String, rule: fn(Any) -> Bool) {
+  for seed in 1..9 {
+    let settings = proptest.Settings(file: "", seed: seed, cases: 2_000)
+    let report = settings.look("a rule", fn(any) -> ! {
+      if not rule(any) {
+        return Failed("no")
+      }
+    })
+    assert_eq("seed {seed}: {shown(report)}", "seed {seed}: {wanted}")
+  }
+}
+
+fn test_which_list_is_smaller() {
+  assert(is_smaller([], [0]))
+  assert(is_smaller([5], [0, 0]))
+  assert(is_smaller([1, 9], [2, 0]))
+  assert(not is_smaller([1, 9], [1, 9]))
+  assert(not is_smaller([0, 0], [5]))
+}
+
+// ================================================================ numbers
+
+fn test_the_first_number_that_breaks_it() {
+  always_shrinks_to("1000", fn(any) => any.int() < 1_000)
+  always_shrinks_to("-1000", fn(any) => any.int() > -1_000)
+  always_shrinks_to("17", fn(any) => any.int_between(10, 20) < 17)
+  always_shrinks_to("-13", fn(any) => any.int_between(-20, -10) > -13)
+  always_shrinks_to("9223372036854775807", fn(any) => any.int() != 0x7FFFFFFFFFFFFFFF)
+  always_shrinks_to("true", fn(any) => not any.bool())
+}
+
+fn test_a_number_never_leaves_its_range() {
+  always_shrinks_to("10", fn(any) => any.int_between(10, 20) < 5)
+  always_shrinks_to("0.5", fn(any) => any.float_between(0.5, 0.75) < 0.4)
+  always_shrinks_to("10.00", fn(any) => any.decimal_between(10.00, 20.00, 2) < 5)
+}
+
+fn test_floats_and_decimals() {
+  always_shrinks_to("101.0", fn(any) {
+    let x = any.float()
+    x.is_nan() or x <= 100.0
+  })
+  always_shrinks_to("NaN", fn(any) => not any.float().is_nan())
+  always_shrinks_to("0.1", fn(any) {
+    let x = any.finite_float()
+    x == x.floor()
+  })
+  always_shrinks_to("12.51", fn(any) => any.decimal_between(0.00, 1_000.00, 2) <= 12.50)
+}
+
+// An amount moves from one number to the next.
+fn test_two_numbers_with_a_sum() {
+  always_shrinks_to("0\n1001", fn(any) => any.int_between(0, 1_000_000) + any.int_between(0, 1_000_000) <= 1_000)
+}
+
+fn test_dates() {
+  always_shrinks_to("2011-01-01", fn(any) => any.date().year() <= 2010)
+  always_shrinks_to("2024-02-29", fn(any) {
+    let d = any.date_between(time.date(2021, 1, 1), time.date(2027, 1, 1))
+    not (d.month() == 2 and d.day() == 29)
+  })
+}
+
+// ================================================================ texts and lists
+
+fn test_texts() {
+  always_shrinks_to("\"é\"", fn(any) => not any.text().contains("é"))
+  always_shrinks_to("\"aaaaa\"", fn(any) => any.text_of("abc", 0, 50).len() < 5)
+  always_shrinks_to("\"AA-007\"", fn(any) => any.text_like('[A-Z]{2}-\d{3}').slice(5, 6) != "7")
+}
+
+fn test_lists() {
+  always_shrinks_to("[0, 0, 0]", fn(any) => any.list(any.int).len() < 3)
+  always_shrinks_to("[10]", fn(any) {
+    for n in any.list(any.int) {
+      if n >= 10 {
+        return false
+      }
+    }
+    true
+  })
+  // One order that is wrong, and then the same number twice.
+  always_shrinks_to("[0, -1]", fn(any) {
+    let list = any.list(any.int)
+    var sorted = list
+    sorted.sort()
+    sorted == list
+  })
+  always_shrinks_to("[100, 100]", fn(any) {
+    let list = any.list(fn() => any.int_between(100, 100_000))
+    var sorted = list
+    sorted.sort()
+    for i in 1..sorted.len() {
+      if sorted[i] == sorted[i - 1] {
+        return false
+      }
+    }
+    true
+  })
+}
+
+// ================================================================ values made from others
+
+// A changed value and one that depends on another shrink like any other.
+fn test_changed_and_dependent_values() {
+  always_shrinks_to("5\n5", fn(any) {
+    let most = any.int_between(1, 1_000)
+    let n = any.int_between(0, most)
+    n < 5
+  })
+  always_shrinks_to("[51]", fn(any) {
+    let evens = any.list(fn() => any.int_between(0, 1_000) * 2 + 1)
+    evens.filter(fn(n) => n > 50).len() == 0
+  })
+}
+
+// How many there are is a number before them: it goes down with them.
+fn test_a_number_that_says_how_many() {
+  always_shrinks_to("1\n7", fn(any) {
+    var bad = false
+    for _ in 0..any.int_between(0, 20) {
+      if any.int_between(0, 9) == 7 {
+        bad = true
+      }
+    }
+    not bad
+  })
+}
+
+fn test_a_filter_keeps_its_condition() {
+  always_shrinks_to("102", fn(any) => any.such_that(fn() => any.int_between(0, 1_000), fn(n) => n % 3 == 0) <= 100)
+}
+
+fn test_different_items_stay_different() {
+  always_shrinks_to("[0, 1, 2]", fn(any) => any.different(0, 9, fn() => any.int_between(0, 99)).len() < 3)
+}
+
+enum Tree {
+  Leaf(n: Int)
+  Branch(parts: List[Tree])
+}
+
+fn tree(any: Any) -> Tree {
+  any.nested(fn() => Leaf(any.int_between(0, 9)), fn() => Branch(any.list_between(0, 3, fn() => tree(any))))
+}
+
+fn has_7(t: Tree) -> Bool {
+  match t {
+    Leaf(n) -> n == 7
+    Branch(parts) -> parts.filter(has_7).len() > 0
+  }
+}
+
+// The leaf comes out of all the branches around it.
+fn test_a_part_takes_the_place_of_the_whole() {
+  always_shrinks_to("Leaf \{ n: 7 }", fn(any) => not has_7(tree(any)))
+  always_shrinks_to("Leaf \{ n: 0 }\nLeaf \{ n: 7 }", fn(any) {
+    let first = tree(any)
+    let second = tree(any)
+    not has_7(second) or has_7(first)
+  })
+}
+
+// ================================================================ it always ends
+
+// Whatever the rule says, even when it says something else each time.
+fn test_a_rule_that_is_always_broken() {
+  let report = quiet().look("never true", fn(any) { assert(any.list(any.text).len() < 0) })
+  match report.broken {
+    some(b) -> {
+      assert_eq(b.input[0].text, "[]")
+      assert_eq(b.number, 1)
+    }
+    none -> panic("it held")
+  }
+}
+
+fn test_the_limits_of_the_search() {
+  let rule = fn(any: Any) { assert(any.int() < 1_000) }
+  let none_tried = proptest.Settings(file: "", seed: 7, shrink_tries: 0).look("few tries", rule)
+  let few_tried = proptest.Settings(file: "", seed: 7, shrink_tries: 3).look("few tries", rule)
+  let no_time = proptest.Settings(file: "", seed: 7, shrink_ms: 0).look("few tries", rule)
+  assert_eq(tries(none_tried), 0)
+  assert_eq(tries(few_tried), 3)
+  assert_eq(tries(no_time), 0)
+}
+
+fn tries(r: proptest.Report) -> Int {
+  match r.broken {
+    some(b) -> b.tries
+    none -> -1
+  }
+}
+
+// A smaller input that breaks the rule at another place is another mistake.
+fn test_it_stays_with_the_same_mistake() {
+  let report = quiet().look("two mistakes", fn(any) -> ! {
+    let n = any.int()
+    if n > 1_000 {
+      return Conflict("too large")
+    }
+    if n < 0 {
+      return Invalid("below 0")
+    }
+  })
+  match report.broken {
+    some(b) -> assert(b.input[0].text == "1001" and b.message == "too large" or b.input[0].text == "-1" and b.message == "below 0")
+    none -> panic("it held")
+  }
+  assert_eq(smallest(fn(any) => any.int() < 5), "5")
+}

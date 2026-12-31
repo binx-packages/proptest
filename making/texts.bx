@@ -1,0 +1,117 @@
+/*
+  Texts: any text, one of some letters, one that a pattern matches.
+
+  The simplest letter is `a`, then the others that a keyboard has, then all of Unicode.
+  Often there are letters that programs get wrong: quotes, a new line, a letter of four
+  bytes, one that shows nothing, one that belongs to the letter before it.
+*/
+
+import making.any.{Any}
+import making.letters.{LETTERS, PLAIN, PLAIN_COUNT, codes_of, letter_at, place_of, text_from}
+import making.{lists}
+import making.tape.{Tape}
+import patterns.{making, reading}
+import running.{writing}
+
+let ODD_LETTERS = [
+  0x00, 0x09, 0x0A, 0x0D, 0x1B, 0x7F,          // what a terminal reads as an order
+  0x85, 0xA0, 0xAD, 0x200B, 0x200D, 0x202E,    // spaces and signs that show nothing, or turn the text around
+  0x2028, 0xFEFF, 0xFFFD, 0xFFFF,
+  0xDF, 0xE9, 0x130, 0x131, 0x3C2, 0x1C5,      // ß é İ ı ς ǅ: large and small letters that aren't one for one
+  0x301, 0x308,                                // marks on the letter before
+  0x5D0, 0x627, 0x4E2D, 0xAC00,                // Hebrew, Arabic, Chinese, Korean
+  0x1F600, 0x1F1E8, 0x1F3FD, 0x10FFFF          // four bytes: a face, half a flag, a skin colour, the last one
+]
+
+let ODD_WORDS = [
+  "0", "-1", "00", "1e5", "0x10", "1.0", "NaN", "null", "none", "true", "false", " ", "  a  ", "\n", "\r\n", "a\n",
+  "'", "\"", "\\", "\\n", "''", "' or 1=1 --", "<b>", "&amp;", "%s", "%00", "\{\}", "$\{a}", "../..", "/", "a/b", "C:\\",
+  "a,b", "a;b", "a=b", "#a", "--", "[]", "\u{65}\u{301}", "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", "İstanbul", "Straße"
+]
+
+extend Any {
+  // Any text, or none.
+  fn text(self) -> String {
+    let s = free_text(self.tape, 0, lists.usual(self.tape))
+    self.show("text", fn() => writing.quoted(s))
+    s
+  }
+
+  // A text of `fewest` to `most` letters, both included. A letter can have several bytes.
+  fn text_between(self, fewest: Int, most: Int) -> String {
+    lists.check_length("text_between", fewest, most)
+    let s = free_text(self.tape, fewest, most)
+    self.show("text_between", fn() => writing.quoted(s))
+    s
+  }
+
+  // A text of these letters only: `any.text_of("ACGT", 1, 100)`. The first is the simplest.
+  fn text_of(self, letters: String, fewest: Int, most: Int) -> String {
+    lists.check_length("text_of", fewest, most)
+    let all = codes_of(letters)
+    if all.len() == 0 {
+      panic("proptest: any.text_of needs letters to choose from")
+    }
+    let tape = self.tape
+    let s = text_from(lists.many(tape, fewest, most, fn() => all[tape.even(all.len() - 1)]))
+    self.show("text_of", fn() => writing.quoted(s))
+    s
+  }
+
+  // One letter.
+  fn letter(self) -> String {
+    let s = text_from([letter_at(self.tape.pick(LETTERS - 1, place_of(guess(self.tape))))])
+    self.show("letter", fn() => writing.quoted(s))
+    s
+  }
+
+  // A text that the pattern matches from its beginning to its end:
+  // `any.text_like("[A-Z][0-9][A-Z] [0-9][A-Z][0-9]")`. The README lists the signs.
+  fn text_like(self, pattern: String) -> String {
+    let read = reading.read(pattern) catch e {
+      panic("proptest: any.text_like can't read the pattern {writing.quoted(pattern)}: {e.message}")
+    }
+    let s = text_from(making.letters_for(self.tape, read))
+    self.show("text_like", fn() => writing.quoted(s))
+    s
+  }
+}
+
+// ================================================================ any text
+
+private fn free_text(tape: Tape, fewest: Int, most: Int) -> String {
+  // Now and then a word that something is known to read in its own way.
+  if not tape.again and tape.often(12) {
+    let word = codes_of(ODD_WORDS[tape.dice(ODD_WORDS.len() - 1)])
+    if word.len() >= fewest and word.len() <= most {
+      return text_from(spelled(tape, word, fewest, most))
+    }
+  }
+  let plain = tape.often(40)
+  text_from(lists.many(tape, fewest, most, fn() -> Int {
+    letter_at(tape.pick(LETTERS - 1, place_of(if plain { simple(tape) } else { guess(tape) })))
+  }))
+}
+
+// The same choices as if the dice had given this word.
+private fn spelled(tape: Tape, word: List[Int], fewest: Int, most: Int) -> List[Int] {
+  lists.exactly(tape, fewest, most, word.len(), fn(i) => letter_at(tape.pick(LETTERS - 1, place_of(word[i]))))
+}
+
+private fn simple(tape: Tape) -> Int {
+  PLAIN.byte(tape.dice(61))
+}
+
+private fn guess(tape: Tape) -> Int {
+  let dice = tape.dice(99)
+  if dice < 60 {
+    return simple(tape)
+  }
+  if dice < 78 {
+    return PLAIN.byte(tape.dice(PLAIN_COUNT - 1))
+  }
+  if dice < 93 {
+    return ODD_LETTERS[tape.dice(ODD_LETTERS.len() - 1)]
+  }
+  letter_at(tape.dice(LETTERS - 1))
+}

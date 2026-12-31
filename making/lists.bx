@@ -1,0 +1,209 @@
+/*
+  Lists and Maps.
+
+  Before each item comes a choice that says whether there is one more, and the two are
+  sent as one group. To take an item out of an input is then to take its group out of
+  the choices: the others stay as they are.
+*/
+
+import making.any.{Any}
+import making.tape.{OPENED, Tape}
+
+// The longest list a test can ask for.
+let LONGEST = 100_000
+
+extend Any {
+  // A list of what `make` gives, often short, now and then long, and with the same item
+  // several times: `any.list(any.int)`, `any.list(fn() => order(any))`.
+  fn list[T](self, make: fn() -> T) -> List[T] {
+    self.whole("list", fn() => many(self.tape, 0, usual(self.tape), make))
+  }
+
+  // A list of `fewest` to `most` items, both included.
+  fn list_between[T](self, fewest: Int, most: Int, make: fn() -> T) -> List[T] {
+    check_length("list_between", fewest, most)
+    self.whole("list_between", fn() => many(self.tape, fewest, most, make))
+  }
+
+  // A list where no item is there twice. When `make` can't give `fewest` different ones,
+  // the input is left out.
+  fn different[T](self, fewest: Int, most: Int, make: fn() -> T) -> List[T] {
+    check_length("different", fewest, most)
+    self.whole("different", fn() => all_different(self.tape, fewest, most, make, fn(item) => item))
+  }
+
+  // A list where no two items have the same key: `any.different_by(0, 9, make, fn(o) => o.id)`.
+  fn different_by[T, K](self, fewest: Int, most: Int, make: fn() -> T, key: fn(T) -> K) -> List[T] {
+    check_length("different_by", fewest, most)
+    self.whole("different_by", fn() => all_different(self.tape, fewest, most, make, key))
+  }
+
+  // A Map of what the two give: `any.map(any.text, any.int)`.
+  fn map[K: Key, V](self, key: fn() -> K, value: fn() -> V) -> Map[K, V] {
+    self.whole("map", fn() => keyed(self.tape, 0, usual(self.tape), key, value))
+  }
+
+  // A Map with `fewest` to `most` keys, both included.
+  fn map_between[K: Key, V](self, fewest: Int, most: Int, key: fn() -> K, value: fn() -> V) -> Map[K, V] {
+    check_length("map_between", fewest, most)
+    self.whole("map_between", fn() => keyed(self.tape, fewest, most, key, value))
+  }
+}
+
+fn check_length(what: String, fewest: Int, most: Int) {
+  if fewest < 0 or fewest > most or most > LONGEST {
+    panic("proptest: any.{what} takes a smallest and a largest length, from 0 to {LONGEST}, not {fewest} and {most}")
+  }
+}
+
+// ================================================================ how long
+
+// The most items when a test doesn't say: less for a list that is in another one.
+fn usual(tape: Tape) -> Int {
+  (tape.size / (1 + tape.inside.get()) + 1) * 8
+}
+
+private fn common(tape: Tape) -> Int {
+  tape.length / (1 + tape.inside.get()) + 1
+}
+
+// How many items to make: often a few, now and then none, all, or many.
+private fn length(tape: Tape, fewest: Int, most: Int) -> Int {
+  let room = most - fewest
+  let few = common(tape) > room ? room : common(tape)
+  let dice = tape.dice(99)
+
+  if dice < 8 {
+    return fewest
+  }
+  if dice < 12 and room <= common(tape) * 8 {
+    return most
+  }
+  if dice < 15 {
+    return fewest + tape.dice(few * 8 > room ? room : few * 8)
+  }
+  fewest + tape.dice(few)
+}
+
+// ================================================================ the items
+
+fn many[T](tape: Tape, fewest: Int, most: Int, make: fn() -> T) -> List[T] {
+  let wanted = tape.again ? 0 : length(tape, fewest, most)
+  var out: List[T] = []
+
+  // Where the dice were before each item: from there, they make the same one again.
+  var starts: List[Int] = []
+
+  while out.len() < most {
+    tape.open(OPENED)
+    if not one_more(tape, out.len(), fewest, wanted) {
+      tape.close()
+      break
+    }
+
+    let twin = not tape.again and out.len() > 0 and tape.often(7)
+    let now = tape.thrown.get()
+    if twin {
+      tape.thrown.set(starts[now % starts.len()])
+    } else {
+      starts.push(now)
+    }
+    out.push(make())
+    if twin {
+      tape.thrown.set(now)
+    }
+    tape.close()
+  }
+  out
+}
+
+// A list of `count` items, with the same choices as the one above.
+fn exactly[T](tape: Tape, fewest: Int, most: Int, count: Int, make: fn(Int) -> T) -> List[T] {
+  var out: List[T] = []
+  while out.len() < most {
+    tape.open(OPENED)
+    if not one_more(tape, out.len(), fewest, count) {
+      tape.close()
+      break
+    }
+    out.push(make(out.len()))
+    tape.close()
+  }
+  out
+}
+
+// The choice before an item. The first ones have to be there.
+private fn one_more(tape: Tape, have: Int, fewest: Int, wanted: Int) -> Bool {
+  if have < fewest {
+    tape.fixed(1)
+    return true
+  }
+  tape.pick(1, have < wanted ? 1 : 0) == 1
+}
+
+// How often to try for an item that isn't there yet.
+let TRIES = 50
+
+private fn all_different[T, K](
+  tape: Tape, fewest: Int, most: Int, make: fn() -> T, key: fn(T) -> K
+) -> List[T] {
+  let wanted = tape.again ? 0 : length(tape, fewest, most)
+  var out: List[T] = []
+  var keys: List[K] = []
+  var misses = 0
+
+  while out.len() < most {
+    tape.open(OPENED)
+    if not one_more(tape, out.len(), fewest, wanted) {
+      tape.close()
+      break
+    }
+    let item = make()
+    tape.close()
+
+    let k = key(item)
+    if not keys.contains(k) {
+      keys.push(k)
+      out.push(item)
+      continue
+    }
+    misses += 1
+    if misses >= TRIES {
+      if out.len() < fewest {
+        tape.throw_away("`any.different` found only {out.len()} different items of the {fewest} it needs")
+      }
+      break
+    }
+  }
+  out
+}
+
+// A key that is there already gets the new value.
+private fn keyed[K: Key, V](tape: Tape, fewest: Int, most: Int, key: fn() -> K, value: fn() -> V) -> Map[K, V] {
+  let wanted = tape.again ? 0 : length(tape, fewest, most)
+  var out: Map[K, V] = {}
+  var misses = 0
+
+  while out.len() < most {
+    tape.open(OPENED)
+    if not one_more(tape, out.len(), fewest, wanted) {
+      tape.close()
+      break
+    }
+    let before = out.len()
+    let k = key()
+    out[k] = value()
+    tape.close()
+
+    if out.len() == before {
+      misses += 1
+      if misses >= TRIES {
+        if before < fewest {
+          tape.throw_away("`any.map_between` found only {before} different keys of the {fewest} it needs")
+        }
+        break
+      }
+    }
+  }
+  out
+}

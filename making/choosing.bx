@@ -1,0 +1,142 @@
+/*
+  Choosing: one of several values or makers, some of them, all of them in another order;
+  values that must fit a condition; values that hold others like themselves.
+*/
+
+import making.any.{Any}
+import making.tape.{OPENED, OPENED_NESTED}
+
+// A maker, and how often it's taken: one with 3 comes three times as often as one with 1.
+type Weight[T] {
+  often: Int
+  make: fn() -> T
+}
+
+// How often `such_that` tries for a value that fits.
+let TRIES = 100
+
+extend Any {
+  // ================================================================ one of several
+
+  // One of these values: `any.one_of(["Montreal", "Laval"])`, `any.one_of(Status.all())`.
+  // The first is the simplest.
+  fn one_of[T](self, values: List[T]) -> T {
+    if values.len() == 0 {
+      panic("proptest: any.one_of needs values to choose from")
+    }
+    self.whole("one_of", fn() => values[self.tape.even(values.len() - 1)])
+  }
+
+  // What one of these makers gives: `any.either([any.int, fn() => 0])`. The first is
+  // the simplest.
+  fn either[T](self, makers: List[fn() -> T]) -> T {
+    if makers.len() == 0 {
+      panic("proptest: any.either needs makers to choose from")
+    }
+    self.whole("either", fn() => makers[self.tape.even(makers.len() - 1)]())
+  }
+
+  // The same, where some come more often than others.
+  fn weighted[T](self, makers: List[Weight[T]]) -> T {
+    var all = 0
+    for w in makers {
+      if w.often < 0 or w.often > 1_000_000 {
+        panic("proptest: a Weight is 0 to 1,000,000, not {w.often}")
+      }
+      all += w.often
+    }
+    if all == 0 {
+      panic("proptest: any.weighted needs a maker with a weight of 1 or more")
+    }
+
+    // The place in the list is the choice, so that the first is the simplest.
+    let tape = self.tape
+    var left = tape.dice(all - 1)
+    var at = 0
+    while left >= makers[at].often {
+      left -= makers[at].often
+      at += 1
+    }
+    self.whole("weighted", fn() => makers[tape.pick(makers.len() - 1, at)].make())
+  }
+
+  // A value, or `none`.
+  fn maybe[T](self, make: fn() -> T) -> T? {
+    self.whole("maybe", fn() -> T? {
+      if self.tape.pick(1, self.tape.often(75) ? 1 : 0) == 0 {
+        return none
+      }
+      make()
+    })
+  }
+
+  // ================================================================ several of a list
+
+  // Some of these values, in the same order: none, a few, or all.
+  fn some_of[T](self, values: List[T]) -> List[T] {
+    let tape = self.tape
+    let percent = tape.dice(4) * 25
+    self.whole("some_of", fn() => values.filter(fn(_v) => tape.pick(1, tape.often(percent) ? 1 : 0) == 1))
+  }
+
+  // The same values in another order.
+  fn shuffled[T](self, values: List[T]) -> List[T] {
+    let tape = self.tape
+    self.whole("shuffled", fn() -> List[T] {
+      var out = values
+      for i in 0..out.len() - 1 {
+        let other = i + tape.even(out.len() - 1 - i)
+        let held = out[i]
+        out[i] = out[other]
+        out[other] = held
+      }
+      out
+    })
+  }
+
+  // ================================================================ values of your own
+
+  // What `make` gives, shown whole in the message of a broken rule, with the name of
+  // its type: `any.value(fn() => order(any))`.
+  fn value[T](self, make: fn() -> T) -> T {
+    self.whole("value", make)
+  }
+
+  // A value for which `fits` is true. After 100 that don't fit, the input is left out:
+  // this is for a condition that most values pass.
+  fn such_that[T](self, make: fn() -> T, fits: fn(T) -> Bool) -> T {
+    self.whole("such_that", fn() -> T {
+      let tape = self.tape
+      var tries = 0
+      while true {
+        tape.open(OPENED)
+        let value = make()
+        tape.close()
+        if fits(value) {
+          return value
+        }
+        tries += 1
+        if tries == TRIES {
+          tape.throw_away("`any.such_that` made {TRIES} values, and none fits")
+        }
+      }
+    })
+  }
+
+  // A value that can hold others like itself, as a tree or JSON. `leaf` gives one that
+  // holds none. `branch` gives one that does, and calls the function that has this
+  // `nested` again. Deeper than `depth` of the settings, there are only leaves.
+  fn nested[T](self, leaf: fn() -> T, branch: fn() -> T) -> T {
+    let tape = self.tape
+    self.whole("nested", fn() -> T {
+      let level = tape.deep.get()
+      tape.open(OPENED_NESTED)
+      let deeper = tape.pick(level < tape.depth ? 1 : 0, tape.dice(level + 1) == 0 or level == 0 ? 1 : 0) == 1
+      tape.deep.add(1)
+      let value = if deeper { branch() } else { leaf() }
+      tape.deep.add(-1)
+      tape.close()
+      value
+    })
+  }
+}

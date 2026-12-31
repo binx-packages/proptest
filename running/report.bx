@@ -1,0 +1,164 @@
+/*
+  What came of a test, and its message for people.
+*/
+
+import making.tape.{Shown}
+import running.{writing}
+
+type Report {
+  // The rule, in the words of the test.
+  rule: String
+
+  // How many inputs the rule held for, and how many were left out.
+  held: Int
+  left_out: Int
+
+  // How many inputs had each label of `any.count`.
+  counts: Map[String, Int]
+
+  // The seed that all the inputs came from.
+  seed: Int
+  ms: Int
+
+  // The input that broke the rule, if one did.
+  broken: Broken? = none
+
+  // Why too little was tested to say that the rule holds, or "".
+  gave_up: String = ""
+
+  fn is_fine(self) -> Bool {
+    match self.broken {
+      some(_) -> false
+      none -> self.gave_up == ""
+    }
+  }
+
+  // The inputs in a hundred that had this label.
+  fn percent(self, label: String) -> Float {
+    if self.held == 0 {
+      return 0.0
+    }
+    (self.counts[label] ?? 0).to_float() * 100.0 / self.held.to_float()
+  }
+
+  // Stops the test when fewer than this many inputs in a hundred had the label: then
+  // the test tries less than you think.
+  @ignorable
+  fn at_least(self, percent: Int, label: String) -> Report {
+    if self.percent(label) < percent.to_float() {
+      panic("only {self.percent(label).fixed(1)}% of the inputs had \"{label}\", and the test asks for {percent}%\n\n{self.text()}")
+    }
+    self
+  }
+
+  // Stops the test to show this report: `binx test` shows nothing of a test that passes.
+  fn show(self) {
+    panic("nothing is wrong: `show()` stops the test to show its report\n\n{self.text()}")
+  }
+
+  fn text(self) -> String {
+    match self.broken {
+      some(b) -> return broken_text(self, b)
+      none -> {}
+    }
+    if self.gave_up != "" {
+      return "\"{self.rule}\" wasn't tested enough: {self.gave_up}\n\n{self.counted()}"
+    }
+    self.counted()
+  }
+
+  private fn counted(self) -> String {
+    let left = self.left_out == 0 ? "" : ", {self.left_out} left out"
+    var lines = ["\"{self.rule}\" held for {plural(self.held, "input")}{left} ({self.ms} ms, seed {self.seed})"]
+
+    var labels = self.counts.keys()
+    labels.sort_by(fn(l) => -(self.counts[l] ?? 0))
+    for l in labels {
+      lines.push("  {self.percent(l).fixed(1).pad_left(5, " ")}%  {l}")
+    }
+    lines.join("\n")
+  }
+}
+
+type Broken {
+  // The values of the input, in the order the rule asked for them.
+  input: List[Shown]
+  // What went wrong.
+  message: String
+
+  // The choices that make this input again.
+  choices: List[Int]
+  // Which input it was, from 1. 0: it was in the file.
+  number: Int
+  // How often a smaller one was looked for, and found.
+  tries: Int
+  smaller: Int
+
+  // False when the same input held the second time.
+  steady: Bool = true
+  // Whether BinX printed messages of its own before this one.
+  printed: Bool = false
+  // The file that has it now, or "", and why it couldn't be kept.
+  file: String
+  not_kept: String
+}
+
+fn plural(n: Int, one: String) -> String {
+  if n == 1 { "1 {one}" } else { "{n} {one}s" }
+}
+
+// ================================================================ the message
+
+private fn broken_text(r: Report, b: Broken) -> String {
+  var out: List[String] = []
+
+  if b.steady {
+    out.push("\"{r.rule}\" isn't true for this input:\n")
+  } else {
+    out.push("\"{r.rule}\" was broken by this input, and then held for the same one:\n")
+  }
+  out.push(input_text(b.input))
+  out.push("\nwhat went wrong: {writing.visible(b.message)}\n")
+
+  if not b.steady {
+    out.push("So the rule depends on more than its input: the time, a random number, a file,")
+    out.push("another process, or the input before it.")
+  } else if b.number == 0 {
+    out.push("This input broke the rule before: it's in {b.file}.")
+  } else {
+    let small = b.smaller == 0 ? "No smaller one breaks it" : "This is the smallest found"
+    out.push("It was input {b.number}. {small}, after {b.tries} tries.")
+  }
+  if b.file != "" and b.number > 0 {
+    out.push("It's kept in {b.file}, and runs first from now on. Keep that file with your code.")
+  }
+  if b.not_kept != "" {
+    out.push("It couldn't be kept in a file: {b.not_kept}")
+  }
+  out.push("The same inputs again: PROPTEST_SEED={r.seed} binx test")
+  if b.printed {
+    out.push("(The panics above are from the tries. This is the one to read.)")
+  }
+  out.join("\n")
+}
+
+// A line for each value, its name on the left.
+fn input_text(input: List[Shown]) -> String {
+  if input.len() == 0 {
+    return "    (the rule asked for no value)"
+  }
+  var widest = 0
+  for s in input {
+    if s.label.len() > widest and s.label.len() <= 24 {
+      widest = s.label.len()
+    }
+  }
+
+  var lines: List[String] = []
+  for s in input {
+    let start = "    {"  ".repeat(s.level)}{s.label.pad_right(widest, " ")}  "
+    let margin = "\n{"    {"  ".repeat(s.level)}{" ".repeat(widest)}  "}"
+    lines.push("{start}{s.text.replace("\n", margin)}")
+  }
+  lines.join("\n")
+}

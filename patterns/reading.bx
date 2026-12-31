@@ -1,0 +1,372 @@
+/*
+  Reads a pattern, as `[A-Z]\{2}[0-9]+`, into the parts that make a text.
+
+  It's the part of regular expressions that says what a text looks like: letters, sets,
+  groups, `|`, and how often. What needs to look at another place in the text (`\b`, a
+  look ahead, a back reference) is refused, with the reason.
+*/
+
+import making.letters.{codes_of, text_from}
+
+// The letters from one to another, as their numbers in Unicode.
+type Span {
+  from: Int
+  to: Int
+}
+
+enum Part {
+  // One of these letters. The first ones are the simplest.
+  Letters(spans: List[Span])
+  // All of them, one after the other.
+  Series(parts: List[Part])
+  // One of them.
+  Either(parts: List[Part])
+  // The one part that is in the list, several times.
+  Often(part: List[Part], fewest: Int, most: Int)
+}
+
+let LONGEST = 1_000
+let DEEPEST = 50
+
+// How often `*` and `+` go beyond what they must, and the most that `{}` may say.
+let MORE = 10
+let MOST_OFTEN = 1_000
+
+let LAST = 0x10FFFF
+
+let DIGITS = [Span(48, 57)]
+let WORDS = [Span(97, 122), Span(65, 90), Span(48, 57), Span(95, 95)]
+let SPACES = [Span(32, 32), Span(9, 13)]
+let ANY_LETTER = [Span(97, 122), Span(65, 90), Span(48, 57), Span(32, 47), Span(58, 64), Span(91, 96), Span(123, 126), Span(0xA0, 0xD7FF), Span(0xE000, LAST)]
+
+fn read(pattern: String) -> Part! {
+  if pattern.len() > LONGEST {
+    return Invalid("it has {pattern.len()} bytes, and {LONGEST} is the most")
+  }
+  var r = Reader(codes_of(pattern))
+
+  // A text is always made whole, so these two say nothing new.
+  if r.next_is(94) {
+    r.at += 1
+  }
+  let part = r.either(0)
+  if r.at < r.codes.len() {
+    return Invalid("it has a `)` without its `(`")
+  }
+  part
+}
+
+type Reader {
+  codes: List[Int]
+  at: Int = 0
+
+  fn next_is(self, code: Int) -> Bool {
+    self.at < self.codes.len() and self.codes[self.at] == code
+  }
+
+  // The next letter, and goes past it.
+  var fn take(self, after: String) -> Int! {
+    if self.at >= self.codes.len() {
+      return Invalid("it ends after {after}")
+    }
+    self.at += 1
+    self.codes[self.at - 1]
+  }
+
+  // a|b|c
+  var fn either(self, depth: Int) -> Part! {
+    if depth > DEEPEST {
+      return Invalid("it has more than {DEEPEST} groups inside each other")
+    }
+    let start = self.series(depth)
+    var parts = [start]
+    while self.next_is(124) {
+      self.at += 1
+      let part = self.series(depth)
+      parts.push(part)
+    }
+    if parts.len() == 1 { parts[0] } else { Either(parts) }
+  }
+
+  // Up to a `|`, a `)` or the end.
+  var fn series(self, depth: Int) -> Part! {
+    var parts: List[Part] = []
+    while self.at < self.codes.len() and not self.next_is(124) and not self.next_is(41) {
+      if self.next_is(36) and self.at == self.codes.len() - 1 {
+        self.at += 1
+        break
+      }
+      let one = self.one(depth)
+      let part = self.repeated(one)
+      parts.push(part)
+    }
+    if parts.len() == 1 { parts[0] } else { Series(parts) }
+  }
+
+  // A letter, a set, or a group.
+  private var fn one(self, depth: Int) -> Part! {
+    let code = self.take("its beginning")
+    match code {
+      40 -> self.group(depth)
+      91 -> self.set()
+      46 -> Letters(ANY_LETTER)
+      92 -> self.escaped()
+      42, 43, 63, 123 -> Invalid("`{shown(code)}` says how often, and nothing is before it")
+      94, 36 -> Invalid("`{shown(code)}` only goes at the beginning or the end. Write `\\{shown(code)}` for the sign itself")
+      _ -> Letters([Span(code, code)])
+    }
+  }
+
+  private var fn group(self, depth: Int) -> Part! {
+    if self.next_is(63) {
+      self.at += 1
+      let kind = self.take("`(?`")
+      if kind != 58 {
+        return Invalid("`(?{shown(kind)}` isn't known. Of the groups with a `?`, there is `(?:`")
+      }
+    }
+    let part = self.either(depth + 1)
+    if not self.next_is(41) {
+      return Invalid("it has a `(` without its `)`")
+    }
+    self.at += 1
+    part
+  }
+
+  // How often: `*`, `+`, `?`, `{2}`, `{2,}`, `{2,5}`.
+  private var fn repeated(self, part: Part) -> Part! {
+    if self.at >= self.codes.len() {
+      return part
+    }
+    var fewest = 0
+    var most = 1
+    match self.codes[self.at] {
+      42 -> most = MORE
+      43 -> {
+        fewest = 1
+        most = 1 + MORE
+      }
+      63 -> {}
+      123 -> {
+        self.at += 1
+        fewest = self.count()
+        most = fewest
+        if self.next_is(44) {
+          self.at += 1
+          most = fewest + MORE
+          if not self.next_is(125) {
+            most = self.count()
+          }
+        }
+        if not self.next_is(125) {
+          return Invalid("it has a `\{` without its `}`. Write `\\\{` for the sign itself")
+        }
+        if fewest > most {
+          return Invalid("`\{{fewest},{most}}` has the larger number first")
+        }
+      }
+      _ -> return part
+    }
+    self.at += 1
+
+    // `*?` is about searching: it makes the same texts.
+    if self.next_is(63) {
+      self.at += 1
+    }
+    if self.next_is(42) or self.next_is(43) or self.next_is(63) or self.next_is(123) {
+      return Invalid("it says how often twice in a row. Put the first in a group: `(a+)*`")
+    }
+    Often([part], fewest, most)
+  }
+
+  private var fn count(self) -> Int! {
+    let start = self.at
+    var n = 0
+    while self.at < self.codes.len() and self.codes[self.at] >= 48 and self.codes[self.at] <= 57 {
+      n = n * 10 + self.codes[self.at] - 48
+      self.at += 1
+      if n > MOST_OFTEN {
+        return Invalid("{MOST_OFTEN} is the most for a number between `\{` and `}`")
+      }
+    }
+    if self.at == start {
+      return Invalid("a number is needed after `\{` and `,`. Write `\\\{` for the sign itself")
+    }
+    n
+  }
+
+  // After a `\`.
+  private var fn escaped(self) -> Part! {
+    let code = self.take("a `\\`")
+    match code {
+      100 -> Letters(DIGITS)
+      119 -> Letters(WORDS)
+      115 -> Letters(SPACES)
+      68 -> Letters(without(DIGITS))
+      87 -> Letters(without(WORDS))
+      83 -> Letters(without(SPACES))
+      _ -> {
+        let letter = self.sign(code)
+        Letters([Span(letter, letter)])
+      }
+    }
+  }
+
+  // The letter that `\` and `code` stand for.
+  private var fn sign(self, code: Int) -> Int! {
+    match code {
+      110 -> 10
+      116 -> 9
+      114 -> 13
+      102 -> 12
+      118 -> 11
+      120 -> self.number(2)
+      117 -> self.unicode()
+      _ -> {
+        if (code >= 48 and code <= 57) or (code >= 65 and code <= 90) or (code >= 97 and code <= 122) {
+          return Invalid("`\\{shown(code)}` isn't known. There are \\d \\w \\s \\D \\W \\S \\n \\t \\r \\f \\v \\xHH and \\u\{HHHH}")
+        }
+        code
+      }
+    }
+  }
+
+  // \u{1F600}
+  private var fn unicode(self) -> Int! {
+    if not self.next_is(123) {
+      return Invalid("`\\u` needs a number between braces: `\\u\{e9}`")
+    }
+    self.at += 1
+    var end = self.at
+    while end < self.codes.len() and self.codes[end] != 125 {
+      end += 1
+    }
+    if end == self.at or end - self.at > 6 or end == self.codes.len() {
+      return Invalid("`\\u\{` needs one to six digits and a `}`")
+    }
+    let n = self.number(end - self.at)
+    self.at += 1
+    if n > LAST or (n >= 0xD800 and n < 0xE000) {
+      return Invalid("{n} isn't a letter of Unicode")
+    }
+    n
+  }
+
+  // So many digits of a number in base 16.
+  private var fn number(self, digits: Int) -> Int! {
+    var n = 0
+    for _ in 0..digits {
+      let code = self.take("a number in base 16")
+      let digit = "0123456789abcdef".find(shown(code).lower()) ?? -1
+      if digit < 0 {
+        return Invalid("`{shown(code)}` isn't a digit from 0 to f")
+      }
+      n = n * 16 + digit
+    }
+    n
+  }
+
+  // [a-z0-9_], [^,]
+  private var fn set(self) -> Part! {
+    var spans: List[Span] = []
+    let others = self.next_is(94)
+    if others {
+      self.at += 1
+    }
+
+    var first = true
+    while first or not self.next_is(93) {
+      first = false
+      let code = self.take("`[`")
+      if code == 91 and self.next_is(58) {
+        return Invalid("`[:` names aren't known. Write the letters: `[a-zA-Z]`")
+      }
+
+      // \d and the like are several letters: no range starts there.
+      if code == 92 and self.at < self.codes.len() {
+        let known = class_of(self.codes[self.at])
+        if known.len() > 0 {
+          self.at += 1
+          spans.append(known)
+          continue
+        }
+      }
+
+      let from = self.letter_in_set(code)
+      if not self.next_is(45) or self.at + 1 >= self.codes.len() or self.codes[self.at + 1] == 93 {
+        spans.push(Span(from, from))
+        continue
+      }
+      self.at += 1
+      let next = self.take("`-`")
+      let to = self.letter_in_set(next)
+      if to < from {
+        return Invalid("`{shown(from)}-{shown(to)}` has the last letter first")
+      }
+      spans.push(Span(from, to))
+    }
+    self.at += 1
+
+    let all = if others { without(spans) } else { spans }
+    if all.len() == 0 {
+      return Invalid("a set leaves no letter to choose from")
+    }
+    Letters(all)
+  }
+
+  private var fn letter_in_set(self, code: Int) -> Int! {
+    if code != 92 {
+      return code
+    }
+    let next = self.take("a `\\`")
+    if class_of(next).len() > 0 {
+      return Invalid("`\\{shown(next)}` can't be the end of a range")
+    }
+    self.sign(next)
+  }
+}
+
+// ================================================================ sets of letters
+
+private fn shown(code: Int) -> String {
+  text_from([code])
+}
+
+private fn class_of(code: Int) -> List[Span] {
+  match code {
+    100 -> DIGITS
+    119 -> WORDS
+    115 -> SPACES
+    68 -> without(DIGITS)
+    87 -> without(WORDS)
+    83 -> without(SPACES)
+    _ -> []
+  }
+}
+
+// Every letter that isn't in these, the simplest first. Those that a keyboard doesn't
+// have, as 0 or 27, are left out: `[^,]` rarely means them.
+fn without(spans: List[Span]) -> List[Span] {
+  var out: List[Span] = []
+  for all in ANY_LETTER {
+    var left = [all]
+    for s in spans {
+      var next: List[Span] = []
+      for l in left {
+        if s.to < l.from or s.from > l.to {
+          next.push(l)
+          continue
+        }
+        if s.from > l.from {
+          next.push(Span(l.from, s.from - 1))
+        }
+        if s.to < l.to {
+          next.push(Span(s.to + 1, l.to))
+        }
+      }
+      left = next
+    }
+    out.append(left)
+  }
+  out
+}

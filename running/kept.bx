@@ -1,0 +1,94 @@
+/*
+  The file of inputs that broke a rule. They are tried first the next time, so a mistake
+  that comes back is seen at once. It's text, to read and to keep with the code:
+
+    rule: a cart gives back what was put in
+      any.int  7
+    broke: the rule gave false
+    choices: 0 7
+*/
+
+import fs
+
+let HEAD = "# Inputs that broke a rule, kept by proptest. They are tried first, every time.\n# Keep this file with your code. To forget an input, delete its lines.\n"
+
+// A file larger than this wasn't written by us.
+let LARGEST = 4_000_000
+
+// An input with more choices isn't kept: nobody could read it.
+let MOST_CHOICES = 5_000
+
+// The file in the project's folder: the nearest one with a binx.json, from here up.
+fn path_of(file: String) -> String {
+  if file == "" or file.starts_with("/") {
+    return file
+  }
+  path_in("", file)
+}
+
+private fn path_in(start: String, file: String) -> String {
+  var folder = start
+  for _ in 0..20 {
+    if fs.exists("{folder}binx.json") {
+      return "{folder}{file}"
+    }
+    folder = "../{folder}"
+  }
+  file
+}
+
+// The choices of every input kept for this rule, the newest first.
+fn read(path: String, rule: String) -> List[List[Int]] {
+  var out: List[List[Int]] = []
+  if path == "" or not fs.exists(path) {
+    return out
+  }
+  if (fs.size(path) ?? 0) > LARGEST {
+    panic("proptest: {path} has more than {LARGEST} bytes, so it isn't a list of inputs")
+  }
+
+  var ours = false
+  for line in (fs.read(path) ?? "").split("\n") {
+    if line.starts_with("rule: ") {
+      ours = line.slice(6, line.len()).trim() == on_one_line(rule)
+    } else if ours and line.starts_with("choices:") {
+      match numbers(line.slice(8, line.len())) {
+        some(choices) -> out.insert(0, choices)
+        none -> panic("proptest: {path} has a line that isn't a list of numbers: {line}")
+      }
+    }
+  }
+  out
+}
+
+private fn numbers(text: String) -> List[Int]? {
+  var out: List[Int] = []
+  for word in text.trim().split(" ") {
+    if word == "" {
+      continue
+    }
+    match word.to_int() {
+      some(n) -> if n >= 0 { out.push(n) } else { return none }
+      none -> return none
+    }
+  }
+  out
+}
+
+// Adds an input at the end, in one go: several tests can do it at the same time.
+fn add(path: String, rule: String, input: String, message: String, choices: List[Int]) -> ! {
+  if choices.len() > MOST_CHOICES {
+    return Invalid("it has {choices.len()} choices, and {MOST_CHOICES} is the most")
+  }
+  if read(path, rule).contains(choices) {
+    return
+  }
+
+  let first = fs.exists(path) ? "" : HEAD
+  let numbers = choices.map(fn(n) => "{n}").join(" ")
+  fs.append(path, "{first}\nrule: {on_one_line(rule)}\n{input}\nbroke: {on_one_line(message)}\nchoices: {numbers}\n")
+}
+
+private fn on_one_line(text: String) -> String {
+  text.replace("\r", " ").replace("\n", " ").trim()
+}

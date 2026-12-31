@@ -1,0 +1,67 @@
+/*
+  The settings of a test. Each has a value that fits most tests.
+*/
+
+import process
+
+type Settings {
+  // How many inputs to make. Without it 200, or the number in the variable PROPTEST_CASES.
+  cases: Int? = none
+
+  // The seed that all the inputs come from: the same one gives the same inputs. Without
+  // it, a new one every time, or the one in the variable PROPTEST_SEED.
+  seed: Int? = none
+
+  // How long lists and texts often are. Some have none, and a few have eight times as many.
+  size: Int = 50
+
+  // How deep `any.nested` goes.
+  depth: Int = 5
+
+  // No new input is made after so many milliseconds. `binx test` gives a test ten seconds.
+  time_ms: Int = 5_000
+
+  // An input that takes longer breaks the rule: it may never end.
+  each_ms: Int = 2_000
+
+  // An input that needs more memory breaks the rule.
+  memory: String = "256 MB"
+
+  // How often, and how long, to look for a smaller input when one breaks the rule.
+  shrink_tries: Int = 5_000
+  shrink_ms: Int = 2_000
+
+  // How many inputs may be left out for each one that counts.
+  left_out: Int = 10
+
+  // How many choices one input can take. A larger one is left out.
+  choices: Int = 100_000
+
+  // Where the inputs that broke a rule are kept, from the project's folder. "" keeps none.
+  file: String = "proptest.txt"
+}
+
+// Stops the test when a setting can't work.
+fn checked(s: Settings) -> Settings {
+  need("cases", s.cases ?? 1, 1, 100_000_000)
+  need("size", s.size, 1, 10_000)
+  need("depth", s.depth, 0, 100)
+  need("time_ms", s.time_ms, 1, 1_000_000_000)
+  need("each_ms", s.each_ms, 1, 1_000_000_000)
+  need("shrink_tries", s.shrink_tries, 0, 100_000_000)
+  need("shrink_ms", s.shrink_ms, 0, 1_000_000_000)
+  need("left_out", s.left_out, 0, 1_000_000)
+  need("choices", s.choices, 1, 100_000_000)
+
+  // A size that BinX can't read stops this process, instead of looking like a broken rule.
+  match (spawn process.limit_memory(s.memory)).wait() {
+    Crashed(message) -> panic("proptest: the setting `memory`: {message}")
+    _ -> s
+  }
+}
+
+private fn need(name: String, n: Int, least: Int, most: Int) {
+  if n < least or n > most {
+    panic("proptest: the setting `{name}` goes from {least} to {most}, not {n}")
+  }
+}

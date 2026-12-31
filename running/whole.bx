@@ -1,0 +1,163 @@
+/*
+  A test from its beginning to its end: the inputs that were kept, the simplest one,
+  then new ones until one breaks the rule or there were enough.
+*/
+
+import env
+import making.any.{Any}
+import making.tape.{Shown, seed_of}
+import math
+import running.{kept}
+import running.attempt.{Break, Source}
+import running.report.{Broken, Report}
+import running.settings.{Settings, checked}
+import running.shrinking.{Search}
+import time
+
+let USUAL_CASES = 200
+
+fn test(name: String, rule: fn(Any) -> !, given: Settings) -> Report {
+  let settings = checked(given)
+  let started = time.now_ms()
+  let cases = settings.cases ?? (from_env("PROPTEST_CASES") ?? USUAL_CASES)
+  let seed = settings.seed ?? (from_env("PROPTEST_SEED") ?? math.random_int(1, 999_999_999))
+  let path = kept.path_of(settings.file)
+
+  // What broke it before.
+  for choices in kept.read(path, name) {
+    let source = Source(seed: 0, ahead: choices, again: true)
+    let run = attempt.run(rule, source, settings)
+    match run.outcome {
+      Broke(how) -> {
+        let found = Found(name, rule, settings, seed, source, how, 0, path)
+        return Report(name, 0, 0, {}, seed, time.now_ms() - started, some_broken(found))
+      }
+      _ -> {}
+    }
+  }
+
+  var held = 0
+  var left_out = 0
+  var why = ""
+  var counts: Map[String, Int] = {}
+  var gave_up = ""
+  var broken: Broken? = none
+
+  while held < cases {
+    if held + left_out > 0 and time.now_ms() - started >= settings.time_ms {
+      if held == 0 {
+        gave_up = "no input counted in {settings.time_ms} ms"
+      }
+      break
+    }
+
+    let source = source_of(held + left_out, cases, seed_of(seed, name, held + left_out), settings)
+    let run = attempt.run(rule, source, settings)
+    match run.outcome {
+      Held -> {
+        held += 1
+        counts = counted(counts, run.counted)
+      }
+      LeftOut(reason) -> {
+        left_out += 1
+        why = reason
+        if left_out > cases *% settings.left_out {
+          gave_up = "{left_out} inputs were left out, and {held} counted. The last one: {why}"
+          break
+        }
+      }
+      Broke(how) -> {
+        let chosen = attempt.read_events(run.events)
+        let again = Source(seed: 0, ahead: chosen.choices, again: true)
+        let found = Found(name, rule, settings, seed, again, how, held + left_out + 1, path)
+        broken = some_broken(found)
+        break
+      }
+    }
+  }
+  Report(name, held, left_out, counts, seed, time.now_ms() - started, broken, gave_up)
+}
+
+private fn from_env(name: String) -> Int? {
+  let text = env.get(name) ?? ""
+  if text == "" {
+    return none
+  }
+  match text.to_int() {
+    some(n) -> n
+    none -> panic("proptest: the variable {name} needs a whole number, not \"{text}\"")
+  }
+}
+
+// Input number `n`: the simplest value of everything first, then small ones that grow.
+private fn source_of(n: Int, cases: Int, seed: Int, settings: Settings) -> Source {
+  if n == 0 {
+    return Source(seed: 0, again: true)
+  }
+  let growing = 1 + n * settings.size * 4 / cases
+  Source(seed: seed, length: growing < settings.size ? growing : settings.size)
+}
+
+private fn counted(before: Map[String, Int], labels: Channel[String]) -> Map[String, Int] {
+  var out = before
+  var seen: Map[String, Bool] = {}
+  for l in labels {
+    if not seen.has(l) {
+      seen[l] = true
+      out[l] = (out[l] ?? 0) + 1
+    }
+  }
+  out
+}
+
+// ================================================================ an input that breaks the rule
+
+type Found {
+  name: String
+  rule: fn(Any) -> !
+  settings: Settings
+  seed: Int
+  source: Source
+  how: Break
+  number: Int
+  path: String
+}
+
+// Makes it small, shows it, and keeps it.
+private fn some_broken(f: Found) -> Broken {
+  let again = attempt.run(f.rule, f.source, f.settings)
+  let steady = match again.outcome {
+    Broke(_) -> true
+    _ -> false
+  }
+
+  let chosen = attempt.read_events(again.events)
+  var search = Search(
+    rule: f.rule, settings: f.settings, until: time.now_ms() + f.settings.shrink_ms,
+    choices: chosen.choices, groups: chosen.groups, how: f.how
+  )
+  if steady {
+    search.shrink()
+  }
+
+  // Once more, to write its values down.
+  let source = Source(seed: 0, ahead: search.choices, again: true, showing: true)
+  let last = attempt.run(f.rule, source, f.settings)
+  var input: List[Shown] = []
+  for s in last.shown {
+    input.push(s)
+  }
+
+  var out = Broken(
+    input: input, message: search.how.message, choices: search.choices, number: f.number, tries: search.tries,
+    smaller: search.smaller, steady: steady, printed: search.how.printed, file: "", not_kept: ""
+  )
+  if steady and f.path != "" {
+    kept.add(f.path, f.name, report.input_text(input), search.how.message, search.choices) catch e {
+      out.not_kept = e.message
+      return out
+    }
+    out.file = f.path
+  }
+  out
+}

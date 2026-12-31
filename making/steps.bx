@@ -1,0 +1,64 @@
+/*
+  Steps: a rule about something that changes, as a cache or a shopping cart.
+
+  A few steps, in any order and any number, change a state. The state holds the real
+  thing, and most often a simple model of it to compare with. The message of a broken
+  rule has the shortest list of steps that breaks it.
+*/
+
+import making.any.{Any}
+import making.{lists}
+import making.tape.{OPENED}
+
+/*
+  One thing that can happen to a state of type S.
+
+    proptest.Step("put", fn(any, both) { ... })
+    proptest.Step("take", take, when: fn(both) => both.model.len() > 0)
+
+  `run` gives the state after the step, and fails or stops on an assert when something
+  is wrong. A step only comes when `when` is true.
+*/
+type Step[S] {
+  name: String
+  run: fn(Any, S) -> S!
+  when: (fn(S) -> Bool)? = none
+}
+
+extend Any {
+  // Runs up to 50 or so of these steps, one after the other, and gives the last state.
+  fn run[S](self, start: S, steps: List[Step[S]]) -> S! {
+    self.run_checking(start, steps, fn(_state) {})
+  }
+
+  // The same, and calls `always` with the state at the start and after each step: for
+  // what must be true at every moment.
+  fn run_checking[S](self, start: S, steps: List[Step[S]], always: fn(S) -> !) -> S! {
+    let tape = self.tape
+    let most = lists.usual(tape)
+    let wanted = tape.again ? 0 : tape.dice(most / 4)
+
+    var state = start
+    always(state)
+    for at in 0..most {
+      tape.open(OPENED)
+      let can = steps.filter(fn(s) => match s.when {
+        some(f) -> f(state)
+        none -> true
+      })
+      if can.len() == 0 or tape.pick(1, at < wanted ? 1 : 0) == 0 {
+        tape.close()
+        break
+      }
+
+      let step = can[tape.even(can.len() - 1)]
+      self.line("step {at + 1}", fn() => step.name)
+      tape.level.add(1)
+      state = step.run(self, state)
+      always(state)
+      tape.level.add(-1)
+      tape.close()
+    }
+    state
+  }
+}

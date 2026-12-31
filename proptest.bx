@@ -1,0 +1,70 @@
+/*
+  proptest: tests that make their own inputs, for BinX.
+
+    import proptest
+
+    fn test_sorting() {
+      proptest.always("sorting twice is sorting once", fn(any) {
+        let list = any.list(any.int)
+        sorted(sorted(list)) == sorted(list)
+      })
+    }
+
+  You say what is always true. The package makes hundreds of inputs, and when one breaks
+  the rule it looks for the smallest one that does, and shows it.
+
+  This file is the door. The values are made in making/, the patterns of `any.text_like`
+  read in patterns/, and the tests run in running/.
+*/
+
+import running.{whole}
+
+export making.any.{Any}
+export making.choosing.{Weight}
+export making.steps.{Step}
+export making.tape.{Shown}
+export running.report.{Broken, Report}
+export running.settings.{Settings}
+
+// Tests a rule that says true or false. When it's false for an input, the test stops.
+@ignorable
+fn always(name: String, rule: fn(Any) -> Bool) -> Report {
+  Settings().always(name, rule)
+}
+
+// Tests a rule that uses `assert` and `assert_eq`, or calls what can fail.
+@ignorable
+fn check(name: String, rule: fn(Any) -> !) -> Report {
+  Settings().check(name, rule)
+}
+
+extend Settings {
+  // `proptest.always` with these settings.
+  @ignorable
+  fn always(self, name: String, rule: fn(Any) -> Bool) -> Report {
+    self.check(name, says(rule))
+  }
+
+  // `proptest.check` with these settings.
+  @ignorable
+  fn check(self, name: String, rule: fn(Any) -> !) -> Report {
+    let report = self.look(name, rule)
+    if not report.is_fine() {
+      panic("{report.text()}\n")
+    }
+    report
+  }
+
+  // The same, and gives the report also when the rule is broken: nothing stops.
+  fn look(self, name: String, rule: fn(Any) -> !) -> Report {
+    whole.test(name, rule, self)
+  }
+}
+
+private fn says(rule: fn(Any) -> Bool) -> fn(Any) -> ! {
+  fn(any) -> ! {
+    if not rule(any) {
+      return Failed("the rule gave false")
+    }
+  }
+}

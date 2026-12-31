@@ -1,0 +1,383 @@
+/*
+  Looks for the smallest input that still breaks a rule.
+
+  An input is its list of choices. One list is smaller than another when it's shorter,
+  or as long and smaller at the first place where they differ. Only a smaller list ever
+  takes the place of the one we have, and no list has an endless row of smaller ones, so
+  this always ends, whatever the rule does. The settings `shrink_tries` and `shrink_ms`
+  end it sooner.
+*/
+
+import making.any.{Any}
+import making.tape.{OPENED_NESTED}
+import running.attempt.{Break, Group, Source}
+import running.settings.{Settings}
+import time
+
+type Search {
+  rule: fn(Any) -> !
+  settings: Settings
+  until: Int
+
+  // The smallest so far.
+  choices: List[Int]
+  groups: List[Group]
+  how: Break
+
+  tries: Int = 0
+  smaller: Int = 0
+
+  var fn shrink(self) {
+    while true {
+      let before = self.smaller
+      self.take_out()
+      self.lift()
+      self.lower_each()
+      self.lower_twins()
+      self.move_on()
+      self.put_in_order()
+      self.change_way()
+      self.lower_and_take_out()
+      if self.smaller == before or self.is_over() {
+        break
+      }
+    }
+  }
+
+  fn is_over(self) -> Bool {
+    self.tries >= self.settings.shrink_tries or time.now_ms() >= self.until
+  }
+
+  // Takes these choices if they are smaller and still break the rule in the same way.
+  @ignorable
+  private var fn attempt(self, choices: List[Int]) -> Bool {
+    if self.is_over() or not is_smaller(choices, self.choices) {
+      return false
+    }
+    self.tries += 1
+
+    let source = Source(seed: 0, ahead: choices, again: true)
+    let run = attempt.run(self.rule, source, self.settings)
+    match run.outcome {
+      Broke(how) -> {
+        if how.place != self.how.place {
+          return false
+        }
+        // What was really used: a list can be too long, or have numbers that are too large.
+        let chosen = attempt.read_events(run.events)
+        if not is_smaller(chosen.choices, self.choices) {
+          return false
+        }
+        self.choices = chosen.choices
+        self.groups = chosen.groups
+        self.how = how
+        self.smaller += 1
+        true
+      }
+      _ -> false
+    }
+  }
+
+  // ================================================================ fewer choices
+
+  /*
+    Takes out groups that stand side by side, as the items of a list: all of them, then
+    halves, then quarters, down to one.
+  */
+  private var fn take_out(self) {
+    var parent = -1
+    while parent < self.groups.len() and not self.is_over() {
+      var many = self.children(parent).len()
+      while many > 0 {
+        var end = self.children(parent).len()
+        while end > 0 {
+          let side = self.children(parent)
+          let last = end < side.len() ? end : side.len()
+          let first = last > many ? last - many : 0
+          if first < last {
+            self.attempt(without(self.choices, self.groups[side[first]].from, self.groups[side[last - 1]].to))
+          }
+          end = first
+        }
+        many = many / 2
+      }
+      parent += 1
+    }
+  }
+
+  // The groups directly in this one. -1 stands for the whole input.
+  private fn children(self, parent: Int) -> List[Int] {
+    var out: List[Int] = []
+    let from = parent + 1
+    for i in from..self.groups.len() {
+      let g = self.groups[i]
+      if g.parent == parent {
+        out.push(i)
+      }
+      if parent >= 0 and g.from >= self.groups[parent].to and g.parent < parent {
+        break
+      }
+    }
+    out
+  }
+
+  // Puts a part in the place of the whole, when they're of one kind: a branch for a tree.
+  private var fn lift(self) {
+    var i = 0
+    while i < self.groups.len() and not self.is_over() {
+      let whole = self.groups[i]
+      var lifted = false
+      if whole.kind == OPENED_NESTED {
+        for j in i + 1..self.groups.len() {
+          let part = self.groups[j]
+          if part.from >= whole.to {
+            break
+          }
+          if part.kind == OPENED_NESTED {
+            var next = self.choices.slice(0, whole.from)
+            next.append(self.choices.slice(part.from, part.to))
+            next.append(self.choices.slice(whole.to, self.choices.len()))
+            if self.attempt(next) {
+              lifted = true
+              break
+            }
+          }
+        }
+      }
+      if not lifted {
+        i += 1
+      }
+    }
+  }
+
+  // A number that says how many there are, before them: one less, and one of them less.
+  private var fn lower_and_take_out(self) {
+    var i = 0
+    while i < self.choices.len() and not self.is_over() {
+      var done = self.choices[i] == 0
+      while not done {
+        done = not self.one_less(i)
+        if i >= self.choices.len() or self.choices[i] == 0 {
+          done = true
+        }
+      }
+      i += 1
+    }
+  }
+
+  private var fn one_less(self, at: Int) -> Bool {
+    var lower = self.choices
+    lower[at] = lower[at] - 1
+
+    var tried = 0
+    for g in self.groups {
+      if g.from > at and g.to > g.from and tried < 8 {
+        tried += 1
+        if self.attempt(without(lower, g.from, g.to)) {
+          return true
+        }
+      }
+    }
+    for many in 1..4 {
+      for j in at + 1..at + 9 {
+        if j + many <= lower.len() {
+          let done = self.attempt(without(lower, j, j + many))
+          if done {
+            return true
+          }
+        }
+      }
+    }
+    false
+  }
+
+  // ================================================================ smaller choices
+
+  // Each choice, as low as it goes: 0, then half the way again and again.
+  private var fn lower_each(self) {
+    var i = 0
+    while i < self.choices.len() and not self.is_over() {
+      self.lower([i])
+      i += 1
+    }
+  }
+
+  // Choices that are the same, together: a rule can need the same value twice.
+  private var fn lower_twins(self) {
+    var i = 0
+    while i < self.choices.len() and not self.is_over() {
+      let n = self.choices[i]
+      var places: List[Int] = []
+      if n > 0 {
+        for j in i..self.choices.len() {
+          if self.choices[j] == n {
+            places.push(j)
+          }
+        }
+      }
+      if places.len() > 1 {
+        self.lower(places)
+        self.lower(places.slice(0, 2))
+      }
+      i += 1
+    }
+  }
+
+  // Gives these places, which hold the same number, the lowest one that does it.
+  private var fn lower(self, places: List[Int]) {
+    let at = places[0]
+    if at >= self.choices.len() or self.choices[at] == 0 {
+      return
+    }
+    let nothing = self.attempt(with(self.choices, places, 0))
+    if nothing {
+      return
+    }
+
+    // `works` breaks the rule, `fails` doesn't.
+    var fails = 0
+    while at < self.choices.len() and self.choices[at] - fails > 1 and not self.is_over() {
+      let middle = fails + (self.choices[at] - fails) / 2
+      var done = self.attempt(with(self.choices, places, middle))
+
+      // The one beside it too: a rule can need an odd number, or one that isn't round.
+      if not done and middle + 1 < self.choices[at] {
+        done = self.attempt(with(self.choices, places, middle + 1))
+      }
+      if not done {
+        fails = middle
+      }
+    }
+    self.step_down(places)
+  }
+
+  // A little less: halves go past the right one when only some numbers fit, as every
+  // third.
+  private var fn step_down(self, places: List[Int]) {
+    var less = 2
+    var steps = 0
+    while less <= 10 and steps < 20 {
+      steps += 1
+      if places[0] >= self.choices.len() or self.choices[places[0]] <= less {
+        return
+      }
+      let done = self.attempt(with(self.choices, places, self.choices[places[0]] - less))
+      if not done {
+        less += 1
+      }
+    }
+  }
+
+  /*
+    A low choice is often one of a few ways to make a value, and what follows means
+    something else in another way. So the next one or two begin again from the top.
+  */
+  private var fn change_way(self) {
+    var i = 0
+    while i < self.choices.len() and not self.is_over() {
+      for way in 0..self.choices[i] > 8 ? 0 : self.choices[i] {
+        var done = false
+        for after in 1..3 {
+          if i + after < self.choices.len() and not done {
+            var next = self.choices
+            next[i] = way
+            next[i + after] = 0x7FFFFFFFFFFFFFFF
+            done = self.attempt(next)
+          }
+        }
+        if done {
+          break
+        }
+      }
+      i += 1
+    }
+  }
+
+  // Moves an amount from one choice to a later one: 500 and 501 become 0 and 1001.
+  private var fn move_on(self) {
+    var i = 0
+    while i < self.choices.len() and not self.is_over() {
+      var near = 0
+      var j = i + 1
+      while j < self.choices.len() and near < 4 and i < self.choices.len() and self.choices[i] > 0 {
+        if self.choices[j] > 0 {
+          near += 1
+          self.move(i, j)
+        }
+        j += 1
+      }
+      i += 1
+    }
+  }
+
+  private var fn move(self, from: Int, to: Int) {
+    var amount = self.choices[from]
+    while amount > 0 and from < self.choices.len() and to < self.choices.len() and not self.is_over() {
+      let room = 0x7FFFFFFFFFFFFFFF - self.choices[to]
+      if amount > self.choices[from] or amount > room {
+        amount = amount / 2
+        continue
+      }
+      var next = self.choices
+      next[from] = next[from] - amount
+      next[to] = next[to] + amount
+      if not self.attempt(next) {
+        amount = amount / 2
+      }
+    }
+  }
+
+  // Swaps two groups side by side when the second is the smaller: [2, 1] becomes [1, 2].
+  private var fn put_in_order(self) {
+    var i = 0
+    while i < self.groups.len() and not self.is_over() {
+      let a = self.groups[i]
+      for j in i + 1..self.groups.len() {
+        let b = self.groups[j]
+        if b.from > a.to {
+          break
+        }
+        if b.from == a.to and b.parent == a.parent and b.to > b.from {
+          var next = self.choices.slice(0, a.from)
+          next.append(self.choices.slice(b.from, b.to))
+          next.append(self.choices.slice(a.from, a.to))
+          next.append(self.choices.slice(b.to, self.choices.len()))
+          self.attempt(next)
+          break
+        }
+      }
+      i += 1
+    }
+  }
+}
+
+// ================================================================ lists of choices
+
+fn is_smaller(a: List[Int], b: List[Int]) -> Bool {
+  if a.len() != b.len() {
+    return a.len() < b.len()
+  }
+  for i in 0..a.len() {
+    if a[i] != b[i] {
+      return a[i] < b[i]
+    }
+  }
+  false
+}
+
+private fn without(all: List[Int], from: Int, to: Int) -> List[Int] {
+  var out = all.slice(0, from)
+  out.append(all.slice(to, all.len()))
+  out
+}
+
+// These places changed. One that is past the end is gone with what was there.
+private fn with(all: List[Int], places: List[Int], n: Int) -> List[Int] {
+  var out = all
+  for p in places {
+    if p < out.len() {
+      out[p] = n
+    }
+  }
+  out
+}

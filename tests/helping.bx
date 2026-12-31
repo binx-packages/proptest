@@ -1,0 +1,53 @@
+/*
+  helping: what several tests use.
+*/
+
+import making.any.{Any, any_from}
+import making.tape.{Tape}
+import process
+import proptest
+import shared
+
+// Values from this many seeds, without a rule around them.
+fn made[T](many: Int, make: fn(Any) -> T) -> List[T] {
+  var out: List[T] = []
+  for seed in 0..many {
+    out.push(make(from_seed(seed)))
+  }
+  out
+}
+
+// What gives values from a seed.
+fn from_seed(seed: Int) -> Any {
+  any_from(tape(seed, [], false))
+}
+
+// What gives the values of these choices.
+fn from_choices(choices: List[Int]) -> Any {
+  any_from(tape(0, choices, true))
+}
+
+fn tape(seed: Int, ahead: List[Int], again: Bool) -> Tape {
+  Tape(
+    seed: seed, ahead: ahead, again: again, owner: process.current(), chosen: channel(), shown: none,
+    counted: channel(), size: 50, length: 50, depth: 5, most: 100_000, made: shared.number(0),
+    thrown: shared.number(0), inside: shared.number(0), deep: shared.number(0), level: shared.number(0)
+  )
+}
+
+// Settings for a rule that a test breaks on purpose: nothing is kept in the project.
+fn quiet() -> proptest.Settings {
+  proptest.Settings(file: "", seed: 7)
+}
+
+// The smallest input that breaks a rule, a value a line.
+fn smallest(rule: fn(Any) -> Bool) -> String {
+  shown(quiet().look("a rule", fn(any) { assert(rule(any)) }))
+}
+
+fn shown(report: proptest.Report) -> String {
+  match report.broken {
+    some(b) -> b.input.map(fn(s) => s.text).join("\n")
+    none -> "nothing broke it"
+  }
+}

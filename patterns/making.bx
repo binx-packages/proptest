@@ -1,0 +1,52 @@
+/*
+  Makes a text that a pattern matches.
+*/
+
+import making.{lists}
+import making.tape.{Tape}
+import patterns.reading.{Part, Span}
+
+// The numbers of the letters of a text.
+fn letters_for(tape: Tape, part: Part) -> List[Int] {
+  match part {
+    Letters(spans) -> [letter(tape, spans)]
+    Series(parts) -> {
+      var out: List[Int] = []
+      for p in parts {
+        out.append(letters_for(tape, p))
+      }
+      out
+    }
+    Either(parts) -> letters_for(tape, parts[tape.even(parts.len() - 1)])
+    Often(part, fewest, most) -> {
+      var out: List[Int] = []
+      for some_letters in lists.many(tape, fewest, most, fn() => letters_for(tape, part[0])) {
+        out.append(some_letters)
+      }
+      out
+    }
+  }
+}
+
+// One letter of these. The choice is its place among them all, and each group of
+// letters comes as often as another, however many it has.
+private fn letter(tape: Tape, spans: List[Span]) -> Int {
+  let group = tape.dice(spans.len() - 1)
+  var before = 0
+  var wanted = 0
+  for i, s in spans {
+    let many = s.to - s.from + 1
+    if i == group {
+      wanted = before + tape.dice(many - 1)
+    }
+    before += many
+  }
+
+  var place = tape.pick(before - 1, wanted)
+  var at = 0
+  while place > spans[at].to - spans[at].from {
+    place -= spans[at].to - spans[at].from + 1
+    at += 1
+  }
+  spans[at].from + place
+}

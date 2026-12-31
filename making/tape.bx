@@ -1,0 +1,145 @@
+/*
+  The choices behind one input.
+
+  Every value is made from choices: whole numbers from 0 up, where 0 is always the
+  simplest. For a new input they come from a seed; to look at an input again, from a
+  list. An input can so be made smaller without knowing what it is: only its list of
+  choices changes, and the makers turn the new list into values that keep every
+  condition they were given.
+*/
+
+import process
+import shared
+
+// ================================================================ what goes to the runner
+
+// What is sent beside the choices, which are 0 and up: a group of choices that belong
+// together begins or ends.
+let CLOSED = -1
+let OPENED = -2
+
+// A group that can stand in the place of a larger one of its kind: a part of a value
+// that holds others like itself.
+let OPENED_NESTED = -3
+
+// One line of the input, for people.
+type Shown {
+  label: String
+  text: String
+  // How far to the right.
+  level: Int
+}
+
+// Why an input was thrown away: words before the reason.
+let THROWN = "proptest threw this input away: "
+
+// ================================================================ the tape
+
+type Tape {
+  // Where the choices come from: a seed, or `ahead` when `again` is true.
+  seed: Int
+  ahead: List[Int]
+  again: Bool
+
+  // The process that runs the rule, to stop it when an input is thrown away.
+  owner: Process
+
+  // What was chosen, sent to the one who runs the rule.
+  chosen: Channel[Int]
+  shown: Channel[Shown]?
+  counted: Channel[String]
+
+  // How long lists and texts often are: in the end, and in this input, as the first
+  // ones are smaller. Then the limits.
+  size: Int
+  length: Int
+  depth: Int
+  most: Int
+
+  // Numbers that change while the input is made: how many choices there are, how many
+  // times the dice were thrown, how many values that are shown whole we're in, how deep
+  // in a value that holds others like itself, how far to the right a line is shown.
+  made: shared.Number
+  thrown: shared.Number
+  inside: shared.Number
+  deep: shared.Number
+  level: shared.Number
+
+  // A choice from 0 to `most`: the next one of the list, or `wanted`.
+  fn pick(self, most: Int, wanted: Int) -> Int {
+    let at = self.made.add(1) - 1
+    if at >= self.most {
+      self.throw_away("it needs more than {self.most} choices")
+    }
+
+    var n = wanted
+    if self.again {
+      n = if at < self.ahead.len() { self.ahead[at] } else { 0 }
+    }
+    if n > most {
+      n = most
+    }
+    self.chosen.send(n)
+    n
+  }
+
+  // A choice from 0 to `most`, each as likely.
+  fn even(self, most: Int) -> Int {
+    self.pick(most, self.dice(most))
+  }
+
+  // A choice that can only be `n`: it's there so that a list looks the same all along.
+  fn fixed(self, n: Int) {
+    let _ = self.made.add(1)
+    self.chosen.send(n)
+  }
+
+  // A number from 0 to `most` that isn't a choice: it only helps to make one.
+  fn dice(self, most: Int) -> Int {
+    let bits = scrambled(self.seed +% self.thrown.add(1) *% STEP)
+    if most < 0x7FFFFFFFFFFFFFFF { (bits & 0x7FFFFFFFFFFFFFFF) % (most + 1) } else { bits & most }
+  }
+
+  // True so many times in a hundred.
+  fn often(self, percent: Int) -> Bool {
+    self.dice(99) < percent
+  }
+
+  fn open(self, kind: Int) {
+    self.chosen.send(kind)
+  }
+
+  fn close(self) {
+    self.chosen.send(CLOSED)
+  }
+
+  // Ends this input: it doesn't count. `stop` takes effect at the next turn of a loop,
+  // for the process that runs the rule and for one that the rule started.
+  fn throw_away(self, why: String) {
+    self.owner.stop_with("{THROWN}{why}")
+    process.current().stop()
+    while true {
+      // can't happen: at the first turn, it has stopped
+    }
+  }
+}
+
+let STEP = 0x1E3779B97F4A7C15
+
+// Turns numbers that follow each other into bits that have nothing to do with each
+// other (the last step of SplitMix64).
+fn scrambled(n: Int) -> Int {
+  var z = n
+  z = (z ^ ((z >> 30) & 0x3FFFFFFFF)) *% -4658895280553007687
+  z = (z ^ ((z >> 27) & 0x1FFFFFFFFF)) *% -7723592293110705685
+  z ^ ((z >> 31) & 0x1FFFFFFFF)
+}
+
+// A seed of its own for a text and a number.
+fn seed_of(seed: Int, text: String, n: Int) -> Int {
+  var h = scrambled(seed)
+  for i in 0..text.len() {
+    h = scrambled(h ^ text.byte(i))
+  }
+  scrambled(h +% n *% STEP)
+}

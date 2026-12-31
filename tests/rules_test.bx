@@ -1,0 +1,470 @@
+/*
+  A test from its beginning to its end: what is said about a broken rule, what is kept,
+  the settings, and rules that stop, never end or take too much memory.
+*/
+
+import env
+import fs
+import helping.{from_seed, quiet, shown}
+import making.any.{Any}
+import making.tape.{seed_of}
+import process
+import proptest
+import running.{kept, writing}
+import time
+
+type Line {
+  item: String
+  cents: Int
+}
+
+type Order {
+  city: String
+  lines: List[Line]
+}
+
+fn order(any: Any) -> Order {
+  Order(
+    any.one_of(["Montreal", "Laval"]),
+    any.list_between(1, 5, fn() => Line(any.text_of("ab", 1, 3), any.int_between(0, 500)))
+  )
+}
+
+fn total(o: Order) -> Int {
+  var sum = 0
+  for l in o.lines {
+    sum += l.cents
+  }
+  sum
+}
+
+fn message(r: proptest.Report) -> String {
+  match r.broken {
+    some(b) -> b.message
+    none -> r.gave_up
+  }
+}
+
+// ================================================================ rules that hold
+
+fn test_rules_that_hold() {
+  let one = proptest.always("a sum doesn't depend on the order", fn(any) {
+    let a = any.int_between(0, 1_000)
+    let b = any.int_between(0, 1_000)
+    a + b == b + a
+  })
+  assert_eq(one.held, 200)
+  assert(one.is_fine())
+
+  let two = proptest.check("an order has a line", fn(any) { assert(order(any).lines.len() > 0) })
+  assert_eq(two.held, 200)
+  assert(two.text().starts_with("\"an order has a line\" held for 200 inputs ("), two.text())
+}
+
+// ================================================================ the message
+
+fn test_the_message_of_a_broken_rule() {
+  let r = quiet().look("an order is under 9 $", fn(any) {
+    let o = any.value(fn() => order(any))
+    any.note("the total is {total(o)}")
+    assert(total(o) < 900, "it costs {total(o)}")
+  })
+  let text = r.text()
+  let start = "\"an order is under 9 $\" isn't true for this input:
+
+    any.value  Order \{
+                 city: \"Montreal\",
+                 lines: [Line \{ item: \"a\", cents: 400 }, Line \{ item: \"a\", cents: 500 }],
+               }
+    note       the total is 900
+
+what went wrong: it costs 900 (at rules_test.bx:"
+  assert(text.starts_with(start), text)
+  assert(text.contains("This is the smallest found, after "), text)
+  assert(text.contains("The same inputs again: PROPTEST_SEED=7 binx test\n(The panics above are from the tries."), text)
+}
+
+fn test_a_message_without_values_or_a_smaller_input() {
+  let r = quiet().look("nothing is asked", fn(_any) -> ! { return NotFound("no\u{200b}thing") })
+  let wanted = "\"nothing is asked\" isn't true for this input:
+
+    (the rule asked for no value)
+
+what went wrong: no\\u\{200b}thing
+
+It was input 1. No smaller one breaks it, after 0 tries.
+The same inputs again: PROPTEST_SEED=7 binx test"
+  assert_eq(r.text(), wanted)
+  assert(not r.is_fine())
+}
+
+// A value over several lines stays in its column, and a name can replace the method's.
+fn test_values_over_several_lines() {
+  let r = quiet().look("lines", fn(any) -> ! {
+    let _ = any.named("city").one_of(["Montreal"])
+    let _ = any.list_between(9, 9, fn() => any.text_of("abcdefghij", 9, 9))
+    return Failed("no")
+  })
+  let text = r.text()
+  assert(text.contains("    city              \"Montreal\"\n    any.list_between  [\n                        \"aaaaaaaaa\",\n"), text)
+}
+
+// test-panic: "never" isn't true for this input:
+fn test_a_broken_rule_stops_the_test() {
+  quiet().always("never", fn(_any) => false)
+}
+
+// test-panic: what went wrong: assert_eq failed: got 0, expected 1
+fn test_an_assert_that_fails_stops_the_test() {
+  quiet().check("never", fn(any) { assert_eq(any.int(), 1) })
+}
+
+// ================================================================ the same inputs again
+
+fn all_numbers(seed: Int) -> Map[String, Int] {
+  let r = proptest.Settings(seed: seed, cases: 50, file: "").check("numbers", fn(any) { any.count("{any.int()}", true) })
+  r.counts
+}
+
+fn test_a_seed_gives_the_same_inputs() -> ! {
+  assert_eq(all_numbers(3), all_numbers(3))
+  assert(not (all_numbers(3) == all_numbers(4)))
+  assert(seed_of(1, "a", 0) != seed_of(1, "b", 0))
+
+  // From the variable, for tests that don't have one of their own.
+  env.set("PROPTEST_SEED", "31")
+  env.set("PROPTEST_CASES", "12")
+  let r = proptest.always("a rule", fn(any) => any.int() != 5)
+  assert_eq(r.seed, 31)
+  assert_eq(r.held, 12)
+  assert_eq(proptest.Settings(seed: 8, cases: 3).always("a rule", fn(_any) => true).seed, 8)
+}
+
+// test-panic: the variable PROPTEST_SEED needs a whole number, not "abc"
+fn test_a_seed_that_is_not_a_number() -> ! {
+  env.set("PROPTEST_SEED", "abc")
+  proptest.always("a rule", fn(_any) => true)
+}
+
+// ================================================================ inputs that don't count
+
+fn test_assume() {
+  let r = quiet().check("even numbers", fn(any) {
+    let n = any.int()
+    any.assume(n % 2 == 0)
+    assert(n % 2 == 0)
+  })
+  assert_eq(r.held, 200)
+  assert(r.left_out > 50, "{r.left_out}")
+  assert(r.text().contains(" left out ("), r.text())
+}
+
+// test-panic: "too rare" wasn't tested enough: 2001 inputs were left out, and
+fn test_too_many_left_out() {
+  quiet().check("too rare", fn(any) { any.assume(any.int() == 123_456_789) })
+}
+
+fn test_makers_that_find_nothing() {
+  let few = proptest.Settings(file: "", cases: 2, left_out: 1)
+  let one = few.look("a", fn(any) { assert(any.such_that(any.bool, fn(_b) => false)) })
+  assert(one.gave_up.contains("`any.such_that` made 100 values, and none fits"), one.gave_up)
+
+  let two = few.look("a", fn(any) { assert(any.different(3, 5, any.bool).len() > 0) })
+  assert(two.gave_up.contains("`any.different` found only 2 different items of the 3 it needs"), two.gave_up)
+
+  let three = few.look("a", fn(any) { assert(any.map_between(3, 5, fn() => any.int_between(0, 1), any.bool).len() > 0) })
+  assert(three.gave_up.contains("`any.map_between` found only 2 different keys of the 3 it needs"), three.gave_up)
+
+  let four = proptest.Settings(file: "", cases: 2, left_out: 1, choices: 10).look("a", fn(any) {
+    assert(any.text_between(20, 30).len() > 0)
+  })
+  assert(four.gave_up.contains("it needs more than 10 choices"), four.gave_up)
+}
+
+// One left out by a process that the rule started ends the whole input.
+fn test_a_process_of_the_rule_leaves_it_out() {
+  let r = proptest.Settings(file: "", cases: 2, left_out: 1).look("a", fn(any) {
+    let done: Channel[Int] = channel()
+    spawn ask(any, done)
+    let _ = done.receive()
+  })
+  assert_eq(r.left_out, 3)
+}
+
+fn ask(any: Any, done: Channel[Int]) {
+  any.assume(false)
+  done.send(1)
+}
+
+// ================================================================ counts
+
+fn test_counts() {
+  let r = quiet().check("counts", fn(any) {
+    let list = any.list(any.int)
+    any.count("empty", list.len() == 0)
+    any.count("any", true)
+    any.count("any", true)
+    any.count("never", false)
+  })
+  assert_eq(r.percent("any"), 100.0)
+  assert(r.percent("empty") > 1.0 and r.percent("empty") < 50.0)
+  assert_eq(r.percent("never"), 0.0)
+  assert(r.text().contains("\n  100.0%  any\n"), r.text())
+  r.at_least(1, "empty").at_least(100, "any")
+}
+
+fn test_no_input_has_no_percent() {
+  assert_eq(proptest.Report("a", 0, 0, {}, 1, 1).percent("a"), 0.0)
+}
+
+// test-panic: only 0.0% of the inputs had "never", and the test asks for 5%
+fn test_too_few_of_a_kind() {
+  quiet().always("counts", fn(_any) => true).at_least(5, "never")
+}
+
+// test-panic: nothing is wrong: `show()` stops the test to show its report
+fn test_showing_a_report() {
+  quiet().always("counts", fn(_any) => true).show()
+}
+
+// ================================================================ rules that don't end well
+
+fn endless(n: Int) -> Int {
+  var i = n
+  while i >= 0 {
+    i = (i + 1) % 1_000
+  }
+  i
+}
+
+fn test_a_rule_that_never_ends() {
+  let r = proptest.Settings(file: "", seed: 7, each_ms: 30, shrink_ms: 400).look("it ends", fn(any) {
+    assert(any.int_between(0, 100) < 3 or endless(1) > 0)
+  })
+  assert_eq(shown(r), "3")
+  assert_eq(message(r), "it didn't end within 30 ms (the setting `each_ms`)")
+}
+
+fn test_a_rule_that_takes_all_the_memory() {
+  let r = proptest.Settings(file: "", seed: 7, memory: "8 MB").look("it's small", fn(any) {
+    var list: List[Int] = []
+    if any.int_between(0, 100) >= 3 {
+      for i in 0..10_000_000 {
+        list.push(i)
+      }
+    }
+    assert(list.len() < 1_000_000)
+  })
+  assert_eq(shown(r), "3")
+  assert(message(r).contains("8 MB, its memory limit"), message(r))
+}
+
+fn test_no_more_time() {
+  let slow = fn(_any: Any) { time.sleep(20) }
+  let r = proptest.Settings(file: "", time_ms: 50).check("slow", slow)
+  assert(r.held > 0 and r.held < 20, "{r.held}")
+
+  let none_counted = proptest.Settings(file: "", time_ms: 50).look("slow", fn(any) {
+    time.sleep(20)
+    any.assume(false)
+  })
+  assert_eq(none_counted.gave_up, "no input counted in 50 ms")
+}
+
+// A rule that says something else about the same input.
+fn test_a_rule_that_depends_on_more_than_its_input() -> ! {
+  let marks = "{fs.temp_dir()}/marks"
+  let r = quiet().look("once", fn(any) {
+    let _ = any.int()
+    let was = fs.exists(marks)
+    fs.write(marks, "x") catch _ {}
+    assert(was)
+  })
+  let text = r.text()
+  assert(text.starts_with("\"once\" was broken by this input, and then held for the same one:\n\n    any.int  0\n"), text)
+  assert(text.contains("So the rule depends on more than its input"), text)
+}
+
+fn kinds(any: Any) -> ! {
+  match any.int_between(0, 6) {
+    0 -> return NotFound("0")
+    1 -> return Invalid("1")
+    2 -> return Unauthorized("2")
+    3 -> return Forbidden("3")
+    4 -> return Conflict("4")
+    5 -> return Unavailable("5")
+    _ -> return Failed("6")
+  }
+}
+
+fn test_every_kind_of_failure_breaks_a_rule() {
+  var seen: Map[String, Bool] = {}
+  for seed in 0..100 {
+    let from_many = proptest.Settings(file: "", seed: seed).look("kinds", fn(any) -> ! {
+      // The first input has the simplest values, and is let through.
+      any.assume(any.bool())
+      kinds(any)
+    })
+    seen[message(from_many)] = true
+  }
+  assert_eq(seen.len(), 7)
+}
+
+// ================================================================ the file
+
+fn test_an_input_is_kept_and_runs_first() -> ! {
+  let file = "{fs.temp_dir()}/kept.txt"
+  let settings = proptest.Settings(file: file, seed: 7)
+  let rule = fn(any: Any) { assert(any.int() < 1_000) }
+
+  let first = settings.look("small\nnumbers", rule)
+  assert(first.text().contains("It's kept in {file}, and runs first from now on."), first.text())
+  let text = fs.read(file)
+  assert(text.starts_with("# Inputs that broke a rule, kept by proptest."), text)
+  assert(text.contains("\nrule: small numbers\n    any.int  1000\nbroke: assertion failed (at rules_test.bx:"), text)
+  assert(text.ends_with("\nchoices: 0 1000\n"), text)
+
+  // It's the first one now, and it isn't written twice.
+  let second = settings.look("small\nnumbers", rule)
+  assert(second.text().contains("This input broke the rule before: it's in {file}."), second.text())
+  assert_eq(second.held, 0)
+  assert_eq(fs.read(file), text)
+
+  // Another rule doesn't see it, and the repaired one goes on to new inputs.
+  assert_eq(settings.look("others", fn(any) { let _ = any.int() }).held, 200)
+  assert_eq(settings.look("small\nnumbers", fn(any) { let _ = any.int() }).held, 200)
+
+  // The newest is the first.
+  kept.add(file, "small numbers", "    x", "y", [0, 5])
+  assert_eq(kept.read(file, "small numbers"), [[0, 5], [0, 1_000]])
+  assert_eq(kept.read(file, "nothing"), [])
+}
+
+fn test_when_an_input_cannot_be_kept() -> ! {
+  let folder = fs.temp_dir()
+  let r = proptest.Settings(file: "{folder}/no/such/folder.txt", seed: 7).look("never", fn(_any) -> ! { return Failed("x") })
+  assert(r.text().contains("It couldn't be kept in a file: "), r.text())
+
+  kept.add("{folder}/a.txt", "a", "", "", List.filled(5_001, 0)) catch e {
+    assert_eq(e.message, "it has 5001 choices, and 5000 is the most")
+    return
+  }
+  panic("it was kept")
+}
+
+fn test_the_folder_of_the_project() -> ! {
+  assert_eq(kept.path_of(""), "")
+  assert_eq(kept.path_of("/a/b.txt"), "/a/b.txt")
+  let found = kept.path_of("proptest.txt")
+  assert(fs.exists(found.replace("proptest.txt", "binx.json")), found)
+  assert_eq(kept.path_in("no/such/folder/", "a.txt"), "a.txt")
+}
+
+// test-panic: has a line that isn't a list of numbers: choices: 1 x
+fn test_a_file_that_somebody_damaged() -> ! {
+  let file = "{fs.temp_dir()}/damaged.txt"
+  fs.write(file, "rule: a\nchoices: 1 x\n")
+  let _ = kept.read(file, "a")
+}
+
+// test-panic: has a line that isn't a list of numbers: choices: 1 -5
+fn test_a_choice_below_0() -> ! {
+  let file = "{fs.temp_dir()}/damaged.txt"
+  fs.write(file, "rule: a\nchoices:  1  5\n")
+  assert_eq(kept.read(file, "a"), [[1, 5]])
+  fs.write(file, "rule: a\nchoices: 1 -5\n")
+  let _ = kept.read(file, "a")
+}
+
+// test-panic: so it isn't a list of inputs
+fn test_a_file_that_is_too_large() -> ! {
+  let file = "{fs.temp_dir()}/large.txt"
+  fs.write(file, " ".repeat(4_000_001))
+  let _ = kept.read(file, "a")
+}
+
+// ================================================================ settings
+
+// test-panic: the setting `size` goes from 1 to 10000, not 0
+fn test_a_setting_that_cannot_work() {
+  proptest.Settings(size: 0).always("a", fn(_any) => true)
+}
+
+// test-panic: proptest: the setting `memory`:
+fn test_a_size_of_memory_that_cannot_be_read() {
+  proptest.Settings(memory: "a lot").always("a", fn(_any) => true)
+}
+
+// ================================================================ steps
+
+type Both {
+  real: List[Int]
+  model: Int
+}
+
+fn add(any: Any, both: Both) -> Both {
+  var real = both.real
+  real.push(any.int_between(0, 9))
+  Both(real, both.model + 1)
+}
+
+// A mistake: a list of three items keeps them all.
+fn take(_any: Any, both: Both) -> Both {
+  var real = both.real
+  if real.len() != 3 {
+    let _ = real.pop()
+  }
+  Both(real, both.model - 1)
+}
+
+fn same(both: Both) -> ! {
+  if both.real.len() != both.model {
+    return Conflict("{both.real.len()} items, and {both.model} in the model")
+  }
+}
+
+fn test_the_shortest_list_of_steps() {
+  for seed in 0..5 {
+    let r = proptest.Settings(file: "", seed: seed, cases: 1_000).look("a stack", fn(any) -> ! {
+      let _ = any.run_checking(Both([], 0), [
+        proptest.Step("add", add), proptest.Step("take", take, when: fn(both) => both.model > 0)
+      ], same)
+    })
+    assert_eq(message(r), "3 items, and 2 in the model")
+    let added = fn(n: Int) => "    step {n}           add\n      any.int_between  0\n"
+    let wanted = "{added(1)}{added(2)}{added(3)}    step 4           take\n"
+    assert(r.text().contains(wanted), r.text())
+  }
+}
+
+fn test_steps_that_hold() -> ! {
+  let last = from_seed(5).run(1, [proptest.Step("double", fn(_any: Any, n: Int) => n * 2 % 1_000)])
+  assert(last > 1, "{last}")
+
+  // When no step can come, it's over.
+  assert_eq(from_seed(5).run(1, [proptest.Step("never", fn(_any: Any, n: Int) => n + 1, when: fn(_n) => false)]), 1)
+}
+
+// ================================================================ values as text
+
+fn test_text_of_values() {
+  assert_eq(writing.quoted("a\"\\\n\r\t\u{1}é\u{200b}中\u{1F600}\u{10FFFF}"), "\"a\\\"\\\\\\n\\r\\t\\u\{1}é\\u\{200b}中\u{1F600}\\u\{10ffff}\"")
+  assert_eq(writing.bytes("".to_bytes()), "<0 bytes>")
+  assert_eq(writing.bytes("a".to_bytes()), "<1 byte: 61>")
+  assert_eq(writing.bytes("a".repeat(300).to_bytes()).slice(0, 18), "<300 bytes: 61 61 ")
+  assert(writing.bytes("a".repeat(300).to_bytes()).ends_with(" 61 ...>"))
+  assert(writing.quoted("é".repeat(3_000)).ends_with("é ... (6002 bytes in all)"))
+
+  // BinX cuts what it says when a process stops.
+  assert(writing.text_of("é".repeat(3_000)).ends_with("é ..."))
+  assert_eq(writing.text_of("a\u{202e}b"), "\"a\\u\{202e}b\"")
+  assert_eq(writing.text_of([1, 2]), "[1, 2]")
+  assert_eq(writing.value_in("assert_eq failed: got [5é"), "5é ...")
+}
+
+// The processes of rules that ended are gone.
+fn test_nothing_stays_running() {
+  let before = process.stats().processes
+  quiet().always("a", fn(any) => any.int() != 77)
+  assert(process.stats().processes <= before + 1)
+}

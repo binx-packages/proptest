@@ -1,0 +1,159 @@
+/*
+  One input: runs the rule on it, in a process of its own.
+
+  An `assert` that fails stops the process it runs in, and so does an index that isn't
+  there or a number that is too large. Here it stops only this input.
+*/
+
+import making.any.{Any, any_from}
+import making.tape.{CLOSED, Shown, THROWN, Tape}
+import process
+import running.settings.{Settings}
+import shared
+
+// Before the reason, when a rule gives a failure instead of stopping on one.
+let SAID = "proptest: the rule failed: "
+
+enum Outcome {
+  Held
+  LeftOut(why: String)
+  Broke(how: Break)
+}
+
+// How a rule was broken.
+type Break {
+  // What went wrong, with the line when BinX knows it.
+  message: String
+  // Where, or which kind of failure: a smaller input must break the rule in the same way.
+  place: String
+  // Whether BinX printed it already.
+  printed: Bool = false
+}
+
+// Where an input comes from.
+type Source {
+  seed: Int
+  ahead: List[Int] = []
+  again: Bool = false
+  // How long its lists often are.
+  length: Int = 0
+  showing: Bool = false
+}
+
+// One group of choices, from the place of its first to the one after its last.
+type Group {
+  from: Int
+  to: Int
+  kind: Int
+  // The number of the group it is in, or -1.
+  parent: Int
+}
+
+type Run {
+  outcome: Outcome
+  events: Channel[Int]
+  shown: Channel[Shown]
+  counted: Channel[String]
+}
+
+fn run(rule: fn(Any) -> !, source: Source, settings: Settings) -> Run {
+  let events: Channel[Int] = channel()
+  let shown: Channel[Shown] = channel()
+  let counted: Channel[String] = channel()
+
+  let p = spawn alone(rule, source, settings, events, shown, counted)
+  let outcome = match p.wait_within(settings.each_ms) {
+    some(Finished) -> Held
+    some(Crashed(message)) -> Broke(Break(message, place_in(message), true))
+    some(Stopped(reason)) -> stopped(reason)
+    none -> {
+      p.stop()
+      p.wait()
+      Broke(Break("it didn't end within {settings.each_ms} ms (the setting `each_ms`)", "too long"))
+    }
+  }
+  events.close()
+  shown.close()
+  counted.close()
+  Run(outcome, events, shown, counted)
+}
+
+private fn alone(
+  rule: fn(Any) -> !, source: Source, settings: Settings, events: Channel[Int], shown: Channel[Shown],
+  counted: Channel[String]
+) {
+  process.limit_memory(settings.memory)
+  let me = process.current()
+  let tape = Tape(
+    seed: source.seed, ahead: source.ahead, again: source.again, owner: me, chosen: events,
+    shown: if source.showing { shown } else { none }, counted: counted, size: settings.size, length: source.length, depth: settings.depth,
+    most: settings.choices, made: shared.number(0), thrown: shared.number(0), inside: shared.number(0),
+    deep: shared.number(0), level: shared.number(0)
+  )
+  let any = any_from(tape)
+  rule(any) catch e {
+    me.stop_with("{SAID}{kind_of(e.kind)}|{e.message}")
+    while true {
+      // can't happen: at the first turn, it has stopped
+    }
+  }
+}
+
+private fn kind_of(kind: Failure) -> String {
+  match kind {
+    NotFound -> "NotFound"
+    Invalid -> "Invalid"
+    Unauthorized -> "Unauthorized"
+    Forbidden -> "Forbidden"
+    Conflict -> "Conflict"
+    Unavailable -> "Unavailable"
+    Failed -> "Failed"
+  }
+}
+
+private fn stopped(reason: String) -> Outcome {
+  if reason.starts_with(THROWN) {
+    return LeftOut(reason.slice(THROWN.len(), reason.len()))
+  }
+  if reason.starts_with(SAID) {
+    let said = reason.slice(SAID.len(), reason.len())
+    let bar = said.find("|") ?? 0
+    return Broke(Break(said.slice(bar + 1, said.len()), said.slice(0, bar)))
+  }
+  Broke(Break(reason, "stopped", true))
+}
+
+// "cart_test.bx:12" of "... (at cart_test.bx:12)".
+private fn place_in(message: String) -> String {
+  let at = message.find_last(" (at ") ?? message.find_last(" (in ") ?? 0
+  message.slice(at, message.len())
+}
+
+// ================================================================ what was chosen
+
+type Chosen {
+  choices: List[Int]
+  groups: List[Group]
+}
+
+// Puts the groups back together. An input that stopped in the middle of one ends it there.
+fn read_events(events: Channel[Int]) -> Chosen {
+  var choices: List[Int] = []
+  var groups: List[Group] = []
+  var open: List[Int] = []
+  for e in events {
+    if e >= 0 {
+      choices.push(e)
+    } else if e == CLOSED {
+      let last = open.pop() ?? 0
+      groups[last].to = choices.len()
+    } else {
+      open.push(groups.len())
+      groups.push(Group(choices.len(), 0, e, open.len() < 2 ? -1 : open[open.len() - 2]))
+    }
+  }
+  for i in open {
+    groups[i].to = choices.len()
+  }
+  Chosen(choices, groups)
+}

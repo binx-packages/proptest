@@ -1,0 +1,300 @@
+/*
+  Numbers: Int, Float, Decimal, Bool, Bytes.
+
+  The numbers that programs get wrong come often: 0, 1, -1, the limits, the powers of
+  two and their neighbours. The rest have any number of digits, each count as likely.
+*/
+
+import making.any.{Any}
+import making.{lists}
+import making.tape.{Tape}
+import math
+import running.{writing}
+
+let LARGEST = 0x7FFFFFFFFFFFFFFF
+let SMALLEST = -0x7FFFFFFFFFFFFFFF - 1
+
+// The largest whole number up to which a Float holds them all.
+let WHOLE = 9_007_199_254_740_992
+
+let ODD_INTS = [
+  0, 1, -1, 2, -2, 9, 10, 99, 100, 127, 128, -128, -129, 255, 256, 999, 1000, 32767, 32768, -32768, 65535, 65536,
+  0x7FFFFFFF, 0x80000000, -0x80000000, -0x80000001, 0xFFFFFFFF, 0x100000000, WHOLE, WHOLE + 1, LARGEST, LARGEST - 1,
+  SMALLEST, SMALLEST + 1
+]
+
+// ================================================================ Int
+
+extend Any {
+  // Any whole number.
+  fn int(self) -> Int {
+    let n = whole_number(self.tape, SMALLEST, LARGEST)
+    self.show("int", fn() => "{n}")
+    n
+  }
+
+  // A whole number from `lowest` to `highest`, both included.
+  fn int_between(self, lowest: Int, highest: Int) -> Int {
+    in_order("int_between", lowest <= highest, "{lowest}", "{highest}")
+    let n = whole_number(self.tape, lowest, highest)
+    self.show("int_between", fn() => "{n}")
+    n
+  }
+
+  fn bool(self) -> Bool {
+    let yes = self.tape.even(1) == 1
+    self.show("bool", fn() => "{yes}")
+    yes
+  }
+}
+
+// Stops the test when a range has nothing in it: a mistake in the test, not in what it tests.
+fn in_order(what: String, is_right: Bool, lowest: String, highest: String) {
+  if not is_right {
+    panic("proptest: any.{what} has nothing to choose from: {lowest} is more than {highest}")
+  }
+}
+
+/*
+  A whole number from `lowest` to `highest`. Its simplest value is 0, or the one that is
+  nearest to 0. When both sides of 0 are possible, a choice says which, and another how far.
+*/
+fn whole_number(tape: Tape, lowest: Int, highest: Int) -> Int {
+  whole_number_as(tape, lowest, highest, tape.again ? 0 : guess(tape, lowest, highest))
+}
+
+// The same, where a new input takes `wanted`, or the end that is nearest to it.
+fn whole_number_as(tape: Tape, lowest: Int, highest: Int, wanted: Int) -> Int {
+  let n = if wanted < lowest { lowest } else if wanted > highest { highest } else { wanted }
+  if lowest >= 0 {
+    return lowest + tape.pick(highest - lowest, n - lowest)
+  }
+  if highest < 0 {
+    return highest - tape.pick(highest - lowest, highest - n)
+  }
+
+  if tape.pick(1, n < 0 ? 1 : 0) == 1 {
+    -1 - tape.pick(-1 - lowest, n < 0 ? -1 - n : 0)
+  } else {
+    tape.pick(highest, n < 0 ? 0 : n)
+  }
+}
+
+// The number to try: an odd one now and then.
+private fn guess(tape: Tape, lowest: Int, highest: Int) -> Int {
+  let kind = tape.dice(99)
+
+  // An end of the range, or the number beside it.
+  if kind < 12 {
+    let step = if lowest < highest { tape.dice(1) } else { 0 }
+    return if tape.often(50) { lowest + step } else { highest - step }
+  }
+  if kind < 30 {
+    let n = ODD_INTS[tape.dice(ODD_INTS.len() - 1)]
+    if n >= lowest and n <= highest {
+      return n
+    }
+  }
+
+  // Few numbers: each as likely.
+  let many = highest -% lowest
+  if many >= 0 and many < 1000 {
+    return lowest + tape.dice(many)
+  }
+
+  // Many: first how many bits, so that small ones come as often as large ones.
+  let start = if lowest > 0 { lowest } else if highest < 0 { highest } else { 0 }
+  let bits = tape.dice(LARGEST) >> tape.dice(62)
+  let down = start == highest or (start != lowest and tape.often(50))
+  if down {
+    let room = if start == 0 { -1 - lowest } else { start - lowest }
+    let n = if bits > room { tape.dice(room) } else { bits }
+    if start == 0 { -1 - n } else { start - n }
+  } else {
+    let room = highest - start
+    start + (if bits > room { tape.dice(room) } else { bits })
+  }
+}
+
+// ================================================================ Float
+
+let ODD_FLOATS = [
+  -0.0, 1.0, -1.0, 0.1, 0.5, 1e-9, 1e15, 1e16, 1e21, 1e22, 1e300, 1.7976931348623157e308, -1.7976931348623157e308,
+  2.2250738585072014e-308, 5e-324, -5e-324, 2.220446049250313e-16, 9007199254740993.0, 3.4028234663852886e38,
+  9223372036854775807.0
+]
+
+extend Any {
+  // Any Float, also the odd ones: -0.0, the smallest and the largest there are, the
+  // infinite ones, and NaN, which isn't even equal to itself.
+  fn float(self) -> Float {
+    let x = floating(self.tape, true)
+    self.show("float", fn() => "{x}")
+    x
+  }
+
+  // Any Float that is a number: without NaN and the infinite ones.
+  fn finite_float(self) -> Float {
+    let x = floating(self.tape, false)
+    self.show("finite_float", fn() => "{x}")
+    x
+  }
+
+  // A Float from `lowest` to `highest`, both included.
+  fn float_between(self, lowest: Float, highest: Float) -> Float {
+    in_order("float_between", lowest <= highest, "{lowest}", "{highest}")
+    if (highest - lowest).is_nan() or highest - lowest > 1.7976931348623157e308 {
+      panic("proptest: any.float_between needs two ends less than 1.8e308 apart, not {lowest} and {highest}")
+    }
+    let x = between(self.tape, lowest, highest)
+    self.show("float_between", fn() => "{x}")
+    x
+  }
+}
+
+/*
+  A Float, by a first choice: 0 a whole number, 1 one with a few decimals, 2 an odd one,
+  3 any 64 bits, 4 one that isn't a number. The first ones are easier to read. Each way
+  takes three choices, so that none is a shorter list than the others.
+*/
+private fn floating(tape: Tape, with_odd: Bool) -> Float {
+  let dice = tape.dice(99)
+  let wanted = if dice < 25 { 0 } else if dice < 50 { 1 } else if dice < 70 { 2 } else if dice < 92 { 3 } else { 4 }
+  let kind = tape.pick(if with_odd { 4 } else { 3 }, wanted)
+
+  if kind == 0 {
+    return whole_number(tape, -WHOLE, WHOLE).to_float()
+  }
+  if kind == 1 {
+    return with_decimals(tape)
+  }
+  if kind == 2 {
+    tape.fixed(0)
+    return ODD_FLOATS[tape.even(ODD_FLOATS.len() - 1)]
+  }
+  if kind == 3 {
+    let x = math.float_from_bits(whole_number(tape, SMALLEST, LARGEST))
+    // All the bits of the exponent at 1 is what makes one that isn't a number.
+    return if is_finite(x) { x } else { math.float_from_bits(math.float_bits(x) & -0x7FF0000000000001) }
+  }
+  tape.fixed(0)
+  match tape.even(2) {
+    0 -> 1.0 / 0.0
+    1 -> -1.0 / 0.0
+    _ -> 0.0 / 0.0
+  }
+}
+
+private fn is_finite(x: Float) -> Bool {
+  not (x - x).is_nan()
+}
+
+// 0.1 at its simplest: one decimal at least.
+private fn with_decimals(tape: Tape) -> Float {
+  let way = tape.even(11)
+  let digits = way / 2 + 1
+  let n = tape.pick(WHOLE, tape.dice(WHOLE) >> tape.dice(52))
+  let x = n.to_float() / math.pow(10.0, digits.to_float())
+  if way % 2 == 1 { -x } else { x }
+}
+
+/*
+  Between two ends: a first choice says whether it's a whole number (when there is one),
+  one of the ends, or somewhere on the way, in steps that become finer.
+*/
+private fn between(tape: Tape, lowest: Float, highest: Float) -> Float {
+  // The first and the last whole number, when they fit in an Int.
+  let from = lowest.max(-9e15).ceil().to_int() ?? 0
+  let to = highest.min(9e15).floor().to_int() ?? 0
+
+  match tape.pick(3, if tape.often(15) { 1 + tape.dice(1) } else if tape.often(25) { 0 } else { 3 }) {
+    0 -> if from <= to { whole_number(tape, from, to).to_float() } else { lowest }
+    1 -> lowest
+    2 -> highest
+    _ -> {
+      // 1/2 before 1/4 and 3/4: the fewer the parts, the simpler.
+      let parts = 1 << (tape.pick(52, tape.dice(52)) + 1)
+      let x = lowest + (highest - lowest) * (tape.even(parts).to_float() / parts.to_float())
+      x.max(lowest).min(highest)
+    }
+  }
+}
+
+// ================================================================ Decimal
+
+extend Any {
+  // Any Decimal with up to 18 digits, and up to 9 of them after the point.
+  fn decimal(self) -> Decimal {
+    let places = self.tape.pick(9, if self.tape.often(60) { 2 } else { self.tape.dice(9) })
+    let d = scaled(whole_number(self.tape, -999_999_999_999_999_999, 999_999_999_999_999_999), places)
+    self.show("decimal", fn() => "{d}")
+    d
+  }
+
+  // A Decimal from `lowest` to `highest`, both included, with this many places: an
+  // amount of money has 2.
+  fn decimal_between(self, lowest: Decimal, highest: Decimal, places: Int) -> Decimal {
+    if places < 0 or places > 18 {
+      panic("proptest: any.decimal_between takes 0 to 18 places, not {places}")
+    }
+    var one: Decimal = 1
+    for _ in 0..places {
+      one = one * 10
+    }
+    let from = whole((lowest * one).ceil(0))
+    let to = whole((highest * one).floor(0))
+    in_order("decimal_between", from <= to, "{lowest}", "{highest}")
+
+    let d = scaled(whole_number(self.tape, from, to), places)
+    self.show("decimal_between", fn() => "{d}")
+    d
+  }
+}
+
+private fn whole(d: Decimal) -> Int {
+  match d.to_int() {
+    some(n) -> n
+    none -> panic("proptest: any.decimal_between takes ends of up to 18 digits, those after the point included")
+  }
+}
+
+// 1234 with 2 places is 12.34.
+private fn scaled(n: Int, places: Int) -> Decimal {
+  var small: Decimal = 1
+  for _ in 0..places {
+    small = small * 0.1
+  }
+  (n.to_decimal() * small).round(places)
+}
+
+// ================================================================ Bytes
+
+extend Any {
+  // Any bytes, or none.
+  fn bytes(self) -> Bytes {
+    let b = bytes_of(self.tape, 0, lists.usual(self.tape))
+    self.show("bytes", fn() => writing.bytes(b))
+    b
+  }
+
+  // From `fewest` to `most` bytes, both included.
+  fn bytes_between(self, fewest: Int, most: Int) -> Bytes {
+    lists.check_length("bytes_between", fewest, most)
+    let b = bytes_of(self.tape, fewest, most)
+    self.show("bytes_between", fn() => writing.bytes(b))
+    b
+  }
+}
+
+private fn bytes_of(tape: Tape, fewest: Int, most: Int) -> Bytes {
+  var out: List[Byte] = []
+  let one = fn() -> Int {
+    tape.pick(255, if tape.often(20) { ODD_BYTES[tape.dice(ODD_BYTES.len() - 1)] } else { tape.dice(255) })
+  }
+  for b in lists.many(tape, fewest, most, one) {
+    out.push(b)
+  }
+  out.to_bytes()
+}
+
+let ODD_BYTES = [0, 1, 10, 13, 127, 128, 255]

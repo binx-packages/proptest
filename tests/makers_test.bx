@@ -1,0 +1,398 @@
+/*
+  What the makers give: every value keeps the conditions it was asked with, odd values
+  come often, and the simplest one is what the choices 0 give.
+*/
+
+import helping.{from_choices, made}
+import making.any.{Any}
+import math
+import proptest
+import time
+
+let MIN = -0x7FFFFFFFFFFFFFFF - 1
+let MAX = 0x7FFFFFFFFFFFFFFF
+
+fn count[T](values: List[T], is_one: fn(T) -> Bool) -> Int {
+  values.filter(is_one).len()
+}
+
+// ================================================================ Int, Bool
+
+fn test_whole_numbers_have_the_odd_ones_and_every_size() {
+  let all = made(5_000, fn(any) => any.int())
+  for n in [0, 1, -1, 10, 255, 256, 0x7FFFFFFF, MAX, MIN] {
+    assert(all.contains(n), "{n} never came")
+  }
+  assert(count(all, fn(n) => n < 0) > 1_500)
+  assert(count(all, fn(n) => n > 1_000_000_000_000) > 500)
+  assert(count(all, fn(n) => n > -1_000 and n < 1_000) > 500)
+}
+
+fn test_a_range_keeps_its_ends() {
+  for r in [[10, 20], [-20, -10], [-5, 5], [0, 0], [7, 7], [-7, -7], [0, MAX], [MIN, -1], [MIN, MAX], [MIN, 0], [-1, 0], [MAX - 5, MAX], [MIN, MIN + 3], [1, 100_000], [-100_000, -1], [-3, 1_000_000]] {
+    let low = r[0]
+    let high = r[1]
+    let all = made(400, fn(any) => any.int_between(low, high))
+    for n in all {
+      assert(n >= low and n <= high, "{n} isn't from {low} to {high}")
+    }
+    assert(all.contains(low), "{low} never came")
+    assert(all.contains(high), "{high} never came")
+  }
+}
+
+fn test_the_simplest_number_is_the_nearest_to_0() {
+  let zeros = from_choices([])
+  assert_eq(zeros.int(), 0)
+  assert_eq(zeros.int_between(10, 20), 10)
+  assert_eq(zeros.int_between(-20, -10), -10)
+  assert_eq(zeros.int_between(-20, 10), 0)
+  assert_eq(zeros.bool(), false)
+  assert_eq(from_choices([1, 0]).int(), -1)
+}
+
+// test-panic: any.int_between has nothing to choose from: 5 is more than 1
+fn test_a_range_the_wrong_way_around() {
+  print(from_choices([]).int_between(5, 1))
+}
+
+fn test_true_and_false() {
+  let all = made(400, fn(any) => any.bool())
+  let yes = count(all, fn(b) => b)
+  assert(yes > 140 and yes < 260, "{yes} of 400")
+}
+
+// ================================================================ Float
+
+fn test_floats_have_the_odd_ones() {
+  let all = made(4_000, fn(any) => any.float())
+  assert(count(all, fn(x) => x.is_nan()) > 20)
+  assert(count(all, fn(x) => x == 1.0 / 0.0) > 20)
+  assert(count(all, fn(x) => x == -1.0 / 0.0) > 20)
+  assert(count(all, fn(x) => math.float_bits(x) == MIN) > 5, "-0.0 never came")
+  assert(count(all, fn(x) => x == 5e-324) > 5)
+  assert(count(all, fn(x) => x == 0.0) > 20)
+  assert(count(all, fn(x) => x != x.floor()) > 500)
+  assert_eq(from_choices([]).float(), 0.0)
+  assert_eq(from_choices([1]).float(), 0.0)
+  assert_eq(from_choices([1, 0, 1]).float(), 0.1)
+  assert_eq(from_choices([1, 3, 25]).float(), -0.25)
+}
+
+fn test_finite_floats_are_numbers() {
+  for x in made(4_000, fn(any) => any.finite_float()) {
+    assert(not (x - x).is_nan(), "{x}")
+  }
+
+  // The bits of NaN give a number too.
+  let x = from_choices([3, 0, 0x7FF8000000000000]).finite_float()
+  assert(not (x - x).is_nan(), "{x}")
+}
+
+fn test_floats_keep_their_ends() {
+  for r in [[0.0, 1.0], [-1.5, -1.25], [0.1, 0.2], [-1e300, 1e300], [2.0, 2.0], [1e17, 1e18], [-3.0, 8.0]] {
+    let low = r[0]
+    let high = r[1]
+    let all = made(500, fn(any) => any.float_between(low, high))
+    for x in all {
+      assert(x >= low and x <= high, "{x} isn't from {low} to {high}")
+    }
+    assert(all.contains(low), "{low} never came")
+    assert(all.contains(high), "{high} never came")
+  }
+  assert_eq(from_choices([]).float_between(-3.0, 8.0), 0.0)
+  assert_eq(from_choices([]).float_between(0.1, 0.2), 0.1)
+  assert_eq(from_choices([3, 0, 1]).float_between(0.0, 1.0), 0.5)
+}
+
+// test-panic: any.float_between has nothing to choose from: 2.0 is more than 1.0
+fn test_floats_the_wrong_way_around() {
+  print(from_choices([]).float_between(2.0, 1.0))
+}
+
+// test-panic: needs two ends less than 1.8e308 apart
+fn test_floats_too_far_apart() {
+  print(from_choices([]).float_between(-1.5e308, 1.5e308))
+}
+
+// ================================================================ Decimal, Bytes
+
+fn test_decimals() {
+  let all = made(2_000, fn(any) => any.decimal())
+  assert(count(all, fn(d) => d.places() == 2) > 800)
+  assert(count(all, fn(d) => d.places() == 9) > 20)
+  assert(count(all, fn(d) => d < 0) > 500)
+  assert_eq("{from_choices([]).decimal()}", "0")
+
+  for d in made(1_000, fn(any) => any.decimal_between(9.99, 100.50, 2)) {
+    assert(d >= 9.99 and d <= 100.50 and d.places() == 2, "{d}")
+  }
+  assert_eq("{from_choices([]).decimal_between(9.99, 100.50, 2)}", "9.99")
+  assert_eq("{from_choices([]).decimal_between(9.991, 100.50, 2)}", "10.00")
+  assert_eq("{from_choices([1, 4]).decimal_between(-1.0, 1.0, 1)}", "-0.5")
+}
+
+// test-panic: takes 0 to 18 places, not 19
+fn test_too_many_places() {
+  print("{from_choices([]).decimal_between(0.0, 1.0, 19)}")
+}
+
+// test-panic: any.decimal_between has nothing to choose from: 0.001 is more than 0.009
+fn test_no_decimal_with_so_few_places() {
+  print("{from_choices([]).decimal_between(0.001, 0.009, 2)}")
+}
+
+// test-panic: takes ends of up to 18 digits
+fn test_a_decimal_that_is_too_large() {
+  print("{from_choices([]).decimal_between(0.0, 100000000000000000000.0, 2)}")
+}
+
+fn test_bytes() {
+  let all = made(500, fn(any) => any.bytes())
+  assert(count(all, fn(b) => b.len() == 0) > 10)
+  assert(count(all, fn(b) => b.len() > 100) > 3)
+  for b in made(300, fn(any) => any.bytes_between(3, 5)) {
+    assert(b.len() >= 3 and b.len() <= 5)
+  }
+  assert_eq(from_choices([]).bytes_between(2, 5).hex(), "0000")
+}
+
+// ================================================================ dates
+
+fn test_days_and_moments() {
+  let days = made(3_000, fn(any) => any.date())
+  for d in days {
+    assert_eq(d.hour() * 3600 + d.minute() * 60 + d.second(), 0)
+  }
+  assert(count(days, fn(d) => d.month() == 2 and d.day() == 29) > 20)
+  assert(count(days, fn(d) => d.year() < 1970) > 300)
+
+  let first = time.date(2026, 3, 5)
+  let last = time.date(2026, 3, 9)
+  let few = made(200, fn(any) => any.date_between(first, last))
+  for d in few {
+    assert(not d.before(first) and not d.after(last), d.iso())
+  }
+  assert(count(few, fn(d) => d.same(first)) > 5)
+  assert(count(few, fn(d) => d.same(last)) > 5)
+
+  let moments = made(3_000, fn(any) => any.time())
+  assert(count(moments, fn(t) => t.nanosecond() != 0) > 300)
+  assert(count(moments, fn(t) => t.unix() == 2_147_483_648) > 5)
+  for t in made(300, fn(any) => any.time_between(first, last)) {
+    assert(not t.before(first) and not t.after(last), t.iso())
+  }
+
+  assert_eq(from_choices([]).date().iso(), "2000-01-01T00:00:00Z")
+  assert_eq(from_choices([]).time().iso(), "2000-01-01T00:00:00Z")
+}
+
+// test-panic: any.date_between has nothing to choose from: 2026-03-09T00:00:00Z is more than 2026-03-05T00:00:00Z
+fn test_days_the_wrong_way_around() {
+  print(from_choices([]).date_between(time.date(2026, 3, 9), time.date(2026, 3, 5)).iso())
+}
+
+// test-panic: any.date_between has nothing to choose from
+fn test_no_midnight_between_two_moments() {
+  let noon = time.date_time(2026, 3, 9, 12, 0, 0)
+  print(from_choices([]).date_between(noon, noon.add_hours(1)).iso())
+}
+
+// test-panic: any.time_between has nothing to choose from
+fn test_moments_the_wrong_way_around() {
+  print(from_choices([]).time_between(time.date(2026, 3, 9), time.date(2026, 3, 5)).iso())
+}
+
+// ================================================================ choosing
+
+enum Status {
+  Paid = "paid"
+  Open = "open"
+}
+
+fn test_one_of_several() {
+  let all = made(300, fn(any) => any.one_of(Status.all()))
+  assert(all.contains(Paid) and all.contains(Open))
+  assert_eq(from_choices([]).one_of(["Montreal", "Laval"]), "Montreal")
+  assert_eq(from_choices([]).either([any_five, any_six]), 5)
+
+  let some_weights = made(1_000, fn(any) => any.weighted([
+    proptest.Weight(9, any_five), proptest.Weight(1, any_six), proptest.Weight(0, fn() => 7)
+  ]))
+  let sixes = count(some_weights, fn(n) => n == 6)
+  assert(sixes > 50 and sixes < 160, "{sixes} of 1000")
+  assert(not some_weights.contains(7))
+}
+
+fn any_five() -> Int {
+  5
+}
+
+fn any_six() -> Int {
+  6
+}
+
+fn test_maybe() {
+  let all = made(400, fn(any) => any.maybe(any.int))
+  let none_of_them = count(all, fn(n) => match n {
+    some(_) -> false
+    none -> true
+  })
+  assert(none_of_them > 50 and none_of_them < 160, "{none_of_them} of 400")
+  assert_eq(from_choices([]).maybe(any_five), none)
+}
+
+// test-panic: any.one_of needs values
+fn test_one_of_nothing() {
+  let empty: List[Int] = []
+  print(from_choices([]).one_of(empty))
+}
+
+// test-panic: any.either needs makers
+fn test_either_of_nothing() {
+  let empty: List[fn() -> Int] = []
+  print(from_choices([]).either(empty))
+}
+
+// test-panic: a weight of 1 or more
+fn test_no_weight() {
+  print(from_choices([]).weighted([proptest.Weight(0, any_five)]))
+}
+
+// test-panic: a Weight is 0 to 1,000,000, not -1
+fn test_a_weight_below_0() {
+  print(from_choices([]).weighted([proptest.Weight(-1, any_five)]))
+}
+
+fn test_some_and_shuffled() {
+  let five = [1, 2, 3, 4, 5]
+  let some_lists = made(400, fn(any) => any.some_of(five))
+  assert(some_lists.contains([]) and some_lists.contains(five))
+  for list in some_lists {
+    var sorted = list
+    sorted.sort()
+    assert_eq(sorted, list)
+  }
+
+  let orders = made(300, fn(any) => any.shuffled(five))
+  assert(orders.contains([1, 2, 3, 4, 5]) == false or count(orders, fn(o) => o == five) < 30)
+  for o in orders {
+    var sorted = o
+    sorted.sort()
+    assert_eq(sorted, five)
+  }
+  assert_eq(from_choices([]).shuffled(five), five)
+  assert_eq(from_choices([]).some_of(five), [])
+  let empty: List[Int] = []
+  assert_eq(from_choices([]).shuffled(empty), [])
+}
+
+fn test_such_that() {
+  for n in made(500, fn(any) => any.such_that(any.int, fn(n) => n % 2 == 0)) {
+    assert_eq(n % 2, 0)
+  }
+}
+
+// ================================================================ lists and Maps
+
+fn test_lists() {
+  let all = made(1_000, fn(any) => any.list(any.int))
+  assert(count(all, fn(l) => l.len() == 0) > 30)
+  assert(count(all, fn(l) => l.len() > 100) > 5, "no long one")
+  assert(count(all, has_twins) > 150, "too few with the same item twice")
+
+  for list in made(300, fn(any) => any.list_between(2, 4, any.bool)) {
+    assert(list.len() >= 2 and list.len() <= 4)
+  }
+  assert_eq(from_choices([]).list(any_five), [])
+  assert_eq(from_choices([]).list_between(2, 4, any_five), [5, 5])
+}
+
+// A large number that is there twice.
+fn has_twins(list: List[Int]) -> Bool {
+  var large = list.filter(fn(n) => n > 1_000_000 or n < -1_000_000)
+  large.sort()
+  for i in 1..large.len() {
+    if large[i] == large[i - 1] {
+      return true
+    }
+  }
+  false
+}
+
+fn test_different_items() {
+  for list in made(200, fn(any) => any.different(3, 8, fn() => any.int_between(0, 9))) {
+    assert(list.len() >= 3 and list.len() <= 8)
+    for i, n in list {
+      assert_eq(list.find(n) ?? -1, i)
+    }
+  }
+
+  // Only four are possible: the list ends there.
+  assert(made(200, fn(any) => any.different(0, 50, fn() => any.int_between(0, 3)).len()).contains(4))
+
+  for list in made(100, fn(any) => any.different_by(1, 5, any.int, fn(n) => n % 10)) {
+    assert(list.len() >= 1 and list.len() <= 5)
+  }
+}
+
+fn test_maps() {
+  let all = made(300, fn(any) => any.map(any.text, any.int))
+  assert(count(all, fn(m) => m.len() == 0) > 10)
+  assert(count(all, fn(m) => m.len() > 10) > 30)
+  for m in made(200, fn(any) => any.map_between(2, 3, fn() => any.int_between(0, 5), any.bool)) {
+    assert(m.len() == 2 or m.len() == 3)
+  }
+  assert(made(100, fn(any) => any.map_between(0, 9, any.bool_number, any.bool).len()).contains(2))
+}
+
+extend Any {
+  fn bool_number(self) -> Int {
+    self.int_between(0, 1)
+  }
+}
+
+// test-panic: any.list_between takes a smallest and a largest length, from 0 to 100000, not 5 and 2
+fn test_lengths_the_wrong_way_around() {
+  print(from_choices([]).list_between(5, 2, any_five).len())
+}
+
+// test-panic: not 0 and 100001
+fn test_a_list_that_is_too_long() {
+  print(from_choices([]).list_between(0, 100_001, any_five).len())
+}
+
+// ================================================================ values with others in them
+
+enum Tree {
+  Leaf(n: Int)
+  Branch(parts: List[Tree])
+}
+
+fn tree(any: Any) -> Tree {
+  any.nested(fn() => Leaf(any.int_between(0, 9)), fn() => Branch(any.list_between(0, 3, fn() => tree(any))))
+}
+
+fn depth(t: Tree) -> Int {
+  match t {
+    Leaf(_) -> 1
+    Branch(parts) -> {
+      var most = 0
+      for p in parts {
+        let d = depth(p)
+        if d > most {
+          most = d
+        }
+      }
+      most + 1
+    }
+  }
+}
+
+fn test_trees_have_a_limit() {
+  let all = made(1_000, tree).map(depth)
+  assert(all.contains(1) and all.contains(2) and all.contains(5))
+  for d in all {
+    assert(d <= 6, "a tree with {d} levels")
+  }
+}

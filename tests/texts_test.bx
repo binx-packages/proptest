@@ -1,0 +1,151 @@
+/*
+  Texts: any, of some letters, and like a pattern.
+*/
+
+import helping.{from_choices, made}
+import making.letters.{LETTERS, codes_of, letter_at, place_of, text_from}
+import patterns.{reading}
+
+fn test_every_letter_has_a_place() {
+  assert_eq(letter_at(0), 97)
+  for place in 0..LETTERS {
+    let code = letter_at(place)
+    if place_of(code) != place or code > 0x10FFFF or (code >= 0xD800 and code < 0xE000) {
+      panic("the place {place} has the letter {code}, which has the place {place_of(code)}")
+    }
+  }
+  assert_eq(letter_at(LETTERS - 1), 0x10FFFF)
+}
+
+fn test_letters_and_their_numbers() {
+  let text = "aé中😀\u{10FFFF}"
+  assert_eq(codes_of(text), [0x61, 0xE9, 0x4E2D, 0x1F600, 0x10FFFF])
+  assert_eq(text_from(codes_of(text)), text)
+}
+
+fn test_any_text() {
+  let all = made(3_000, fn(any) => any.text())
+  for wanted in ["", "null", "'", "../..", "\r\n"] {
+    assert(all.contains(wanted), "{wanted} never came")
+  }
+  for part in ["é", "\u{0}", "\u{200b}", "\u{1F600}", "\"", "\\", "\n", "\u{301}"] {
+    assert(all.filter(fn(t) => t.contains(part)).len() > 20, "{part} is rare")
+  }
+  assert(all.filter(fn(t) => t.len() > 300).len() > 5)
+  for t in all {
+    // Always good UTF-8.
+    assert_eq(t.to_bytes().to_string(), t)
+  }
+}
+
+fn test_lengths_count_letters() {
+  for t in made(500, fn(any) => any.text_between(2, 5)) {
+    let n = codes_of(t).len()
+    assert(n >= 2 and n <= 5, "{t} has {n}")
+  }
+  assert_eq(from_choices([]).text_between(2, 5), "aa")
+  assert_eq(codes_of(from_choices([]).letter()).len(), 1)
+  assert(made(2_000, fn(any) => any.letter()).contains("\u{0}"))
+}
+
+fn test_only_these_letters() {
+  for t in made(300, fn(any) => any.text_of("Aé中", 1, 10)) {
+    for c in codes_of(t) {
+      assert([0x41, 0xE9, 0x4E2D].contains(c), t)
+    }
+  }
+}
+
+// test-panic: any.text_of needs letters
+fn test_no_letters() {
+  print(from_choices([]).text_of("", 1, 10))
+}
+
+// ================================================================ patterns
+
+// The simplest text of a pattern.
+fn first(pattern: String) -> String {
+  from_choices([]).text_like(pattern)
+}
+
+fn test_the_simplest_text_of_a_pattern() {
+  assert_eq(first(''), "")
+  assert_eq(first('abc'), "abc")
+  assert_eq(first('^abc$'), "abc")
+  assert_eq(first('a|b'), "a")
+  assert_eq(first('(?:x|y)+'), "x")
+  assert_eq(first('a*b?c+?'), "c")
+  assert_eq(first('[A-Z]{2}-\d{3,}'), "AA-000")
+  assert_eq(first('[^a-y]'), "z")
+  assert_eq(first('\w\s\.\\\\'), "a .\\")
+  assert_eq(first('\D\W\S'), "a a")
+  assert_eq(first('[\d][\D][\w]{0,2}'), "0a")
+  assert_eq(first('\n\t\r\f\v'), "\n\t\r\u{c}\u{b}")
+  assert_eq(first('\x41\u{e9}'), "Aé")
+  assert_eq(first('[]]'), "]")
+  assert_eq(first('[\s][\W][\S]'), "  a")
+  assert_eq(first('[a-]{2}'), "aa")
+  assert_eq(first('[\x30-\x39]'), "0")
+  assert_eq(first('é{2}'), "éé")
+}
+
+fn test_texts_like_a_pattern() {
+  let codes = made(500, fn(any) => any.text_like('[A-CEGHJ-NPR-TVXY]\d[A-Z] \d[A-Z]\d'))
+  for c in codes {
+    assert_eq(c.len(), 7)
+    assert(not "DFIOQUWZ".contains(c.slice(0, 1)), c)
+    assert(c.byte(1) >= 48 and c.byte(1) <= 57 and c.byte(3) == 32, c)
+  }
+
+  let all = made(1_000, fn(any) => any.text_like('(a|bc){2,3}|z{0,2}'))
+  for t in ["aa", "abc", "bcbcbc", "", "z", "zz"] {
+    assert(all.contains(t), "{t} never came")
+  }
+  for t in all {
+    assert(t.len() <= 6)
+  }
+
+  let dots = made(1_000, fn(any) => any.text_like('.'))
+  assert(not dots.contains("\n"))
+  assert(dots.contains(" ") and dots.filter(fn(t) => t.len() > 1).len() > 50)
+}
+
+// What is wrong with a pattern.
+fn wrong(pattern: String) -> String {
+  match reading.read(pattern) {
+    ok(_) -> "nothing"
+    err(e) -> e.message
+  }
+}
+
+fn test_patterns_that_cannot_be_read() {
+  assert_eq(wrong('a)'), "it has a `)` without its `(`")
+  assert_eq(wrong('(a'), "it has a `(` without its `)`")
+  assert_eq(wrong('(?=a)'), "`(?=` isn't known. Of the groups with a `?`, there is `(?:`")
+  assert_eq(wrong('(?'), "it ends after `(?`")
+  assert_eq(wrong('*a'), "`*` says how often, and nothing is before it")
+  assert_eq(wrong('a^b'), "`^` only goes at the beginning or the end. Write `\\^` for the sign itself")
+  assert_eq(wrong('a{2'), "it has a `\{` without its `}`. Write `\\\{` for the sign itself")
+  assert_eq(wrong('a{x}'), "a number is needed after `\{` and `,`. Write `\\\{` for the sign itself")
+  assert_eq(wrong('a{3,2}'), "`\{3,2}` has the larger number first")
+  assert_eq(wrong('a{1001}'), "1000 is the most for a number between `\{` and `}`")
+  assert_eq(wrong('a+*'), "it says how often twice in a row. Put the first in a group: `(a+)*`")
+  assert_eq(wrong('\b'), "`\\b` isn't known. There are \\d \\w \\s \\D \\W \\S \\n \\t \\r \\f \\v \\xHH and \\u\{HHHH}")
+  assert_eq(wrong("a\\"), "it ends after a `\\`")
+  assert_eq(wrong('\u00e9'), "`\\u` needs a number between braces: `\\u\{e9}`")
+  assert_eq(wrong('\u{}'), "`\\u\{` needs one to six digits and a `}`")
+  assert_eq(wrong('\u{d800}'), "55296 isn't a letter of Unicode")
+  assert_eq(wrong('\xg0'), "`g` isn't a digit from 0 to f")
+  assert_eq(wrong('[a'), "it ends after `[`")
+  assert_eq(wrong('[z-a]'), "`z-a` has the last letter first")
+  assert_eq(wrong('[a-\d]'), "`\\d` can't be the end of a range")
+  assert_eq(wrong('[[:alpha:]]'), "`[:` names aren't known. Write the letters: `[a-zA-Z]`")
+  assert_eq(wrong('[^\d\D]'), "a set leaves no letter to choose from")
+  assert_eq(wrong("a".repeat(1_001)), "it has 1001 bytes, and 1000 is the most")
+  assert_eq(wrong("(".repeat(60)), "it has more than 50 groups inside each other")
+}
+
+// test-panic: any.text_like can't read the pattern "(a": it has a `(` without its `)`
+fn test_a_test_with_a_pattern_that_cannot_be_read() {
+  print(first('(a'))
+}

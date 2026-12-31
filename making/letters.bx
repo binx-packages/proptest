@@ -1,0 +1,90 @@
+/*
+  Letters as numbers: each letter of Unicode has a place, and the simplest come first.
+*/
+
+// The simplest letters first.
+let PLAIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,;:!?-_/\\'\"`()[]\{}<>@#$%^&*+=|~"
+let PLAIN_COUNT = 95
+
+// All of them: the 95, then the other 32 below 127, then the rest of Unicode without
+// the 2,048 numbers that aren't letters.
+let LETTERS = 1_112_064
+
+// ================================================================ letters and their places
+
+// The letter at a place, as its number in Unicode.
+fn letter_at(place: Int) -> Int {
+  if place < PLAIN_COUNT {
+    return PLAIN.byte(place)
+  }
+  let n = place - PLAIN_COUNT
+  if n < 32 {
+    return n
+  }
+  let code = n - 32 + 127
+  if code < 0xD800 { code } else { code + 0x800 }
+}
+
+// The place of a letter: the other way around.
+fn place_of(code: Int) -> Int {
+  if code < 32 {
+    return PLAIN_COUNT + code
+  }
+  if code < 127 {
+    return PLAIN.to_bytes().find(one_byte(code)) ?? 0
+  }
+  PLAIN_COUNT + 32 - 127 + (if code < 0xD800 { code } else { code - 0x800 })
+}
+
+private fn one_byte(n: Int) -> Bytes {
+  let b: List[Byte] = [n]
+  b.to_bytes()
+}
+
+// The numbers of a text's letters.
+fn codes_of(text: String) -> List[Int] {
+  var out: List[Int] = []
+  var i = 0
+  while i < text.len() {
+    let b = text.byte(i)
+    if b < 0x80 {
+      out.push(b)
+      i += 1
+    } else if b < 0xE0 {
+      out.push(((b & 0x1F) << 6) | (text.byte(i + 1) & 0x3F))
+      i += 2
+    } else if b < 0xF0 {
+      out.push(((b & 0x0F) << 12) | ((text.byte(i + 1) & 0x3F) << 6) | (text.byte(i + 2) & 0x3F))
+      i += 3
+    } else {
+      out.push(
+        ((b & 0x07) << 18) | ((text.byte(i + 1) & 0x3F) << 12) | ((text.byte(i + 2) & 0x3F) << 6)
+        | (text.byte(i + 3) & 0x3F)
+      )
+      i += 4
+    }
+  }
+  out
+}
+
+fn text_from(codes: List[Int]) -> String {
+  var out: List[Byte] = []
+  for c in codes {
+    if c < 0x80 {
+      out.push(c)
+    } else if c < 0x800 {
+      out.push(0xC0 | (c >> 6))
+      out.push(0x80 | (c & 0x3F))
+    } else if c < 0x10000 {
+      out.push(0xE0 | (c >> 12))
+      out.push(0x80 | ((c >> 6) & 0x3F))
+      out.push(0x80 | (c & 0x3F))
+    } else {
+      out.push(0xF0 | (c >> 18))
+      out.push(0x80 | ((c >> 12) & 0x3F))
+      out.push(0x80 | ((c >> 6) & 0x3F))
+      out.push(0x80 | (c & 0x3F))
+    }
+  }
+  out.to_bytes().to_string_lossy()
+}
